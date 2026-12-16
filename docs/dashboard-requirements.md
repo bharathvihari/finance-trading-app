@@ -7,7 +7,7 @@
 Data app work splits into two layers: **The Brain** (data & logic — ~80% of total effort) and **The Skin** (the UI framework). Choosing Streamlit, React, or Angular for the Skin never requires redoing the Brain. Specifically, what is permanently stable regardless of UI choice:
 
 - **The Database** — Postgres schemas, tables, and historical Parquet data remain untouched.
-- **The Data Pipeline** — Python scripts that pull daily incremental data from IBKR (CPG) stay exactly the same.
+- **The Data Pipeline** — Python scripts that pull daily data from IBKR (NautilusTrader IB adapter via IB Gateway, ADR-012) stay exactly the same.
 - **The Logic** — Calculations (moving averages, P&L, risk metrics) are pure Python functions. These are exposed as an API that any frontend (Streamlit today, React tomorrow) can call without modification.
 
 This is why the adapter layer in Section 8 exists: the unified chart/series abstraction is the contract between the permanent Brain and the replaceable Skin.
@@ -77,9 +77,9 @@ This is why the adapter layer in Section 8 exists: the unified chart/series abst
 - **Pre-aggregated metrics** for expensive calculations (rolling performance, risk metrics) stored or cached server-side.  
 - **API-level caching** for frequent queries (e.g., last 1Y daily data for popular indices, user’s main portfolio curve).  
 - Dashboard data source order:  
-  1. Load from local Parquet if available.  
+  1. Load from the local Nautilus catalog (`data/nautilus_catalog/`, ADR-013).  
   2. If missing, pull from IBKR via NautilusTrader (dashboard calls take priority over backfill).  
-  3. Serve data to UI, then persist to Parquet/DuckDB.  
+  3. Serve data to UI, then persist to the catalog.  
 
 ---
 

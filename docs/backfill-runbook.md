@@ -1,3 +1,5 @@
+> **Replaced (2026-12-16).** This runbook covers the old Client Portal Gateway jobs. The current sync is described in `docs/nautilus-data-sync.md` (runbook), `docs/nautilus-sync-how-it-works.md` (loop) and ADR-012 to ADR-015. Kept for history.
+
 # Backfill & Daily Jobs Runbook
 
 ## Prerequisites

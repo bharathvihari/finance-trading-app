@@ -1,7 +1,8 @@
 # ADR-003: DuckDB for Metadata Store and Parquet Query Engine
 
 ## Status
-Accepted
+Superseded for price bars by ADR-013 (2026-12-16): daily bars now live in the NautilusTrader catalog.
+The rest of this record is kept as history.
 
 ## Context
 Two distinct needs emerged during the backfill design:

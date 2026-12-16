@@ -10,7 +10,8 @@
 | Backend API | FastAPI (Python 3.12) |
 | Auth | JWT — python-jose + passlib/bcrypt |
 | App database | PostgreSQL 18 |
-| Time-series / analytics | DuckDB + partitioned Parquet |
+| Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API) |
+| Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
 | Live updates / cache | Redis 7 |
 | Async job queue | ARQ (Redis-backed, async Python) |
 | Local orchestration | Docker Compose |
@@ -19,13 +20,26 @@
 
 ## 1) Data Ingestion & Storage
 
-Logical responsibilities:
+> **Current data path (2026-12-16, ADR-012 to ADR-015):** daily bars are synced by
+> `apps/trading/data_sync/` through the NautilusTrader IB adapter and IB Gateway, and stored in the Nautilus
+> catalog at `data/nautilus_catalog/`. One loop does history and nightly updates; see
+> `docs/nautilus-sync-how-it-works.md`. The Postgres/Parquet tiers below describe the earlier design and the store
+> the API still reads from until it is pointed at the catalog.
+
+Physical components (current):
+- `apps/trading/data_sync/` (sync loop, catalog store, calendar, Yahoo fallback, scheduler, CLI)
+- `config/nautilus_sync.yaml` (connection, pacing, instrument list)
+- `data/nautilus_catalog/` (bars, instruments, `sync_state.json`, `supplemental_bars.csv`)
+- `data/calendars/` (NYSE/NASDAQ trading days and holidays)
+- `scripts/register-nautilus-sync-task.ps1` (Windows logon task for the nightly scheduler)
+
+Logical responsibilities (earlier design):
 - Historical backfill (one-time, restartable)
 - Daily incremental updates
 - Live feed ingestion for trading and dashboards
 - Tiered persistence: hot in Postgres, cold in Parquet
 
-Physical components:
+Physical components (earlier design):
 - `apps/workers/jobs/backfill.py`
 - `apps/workers/jobs/daily_refresh.py`
 - `apps/workers/jobs/archive_cold_bars.py`
@@ -218,6 +232,7 @@ Logical responsibilities:
 - Environment coordination across backtest / paper / live
 
 Physical components:
+- `apps/trading/data_sync/scheduler.py` (nightly market data sync on Nautilus's `LiveClock`, 22:00 New York weekdays)
 - `apps/workers/` (standalone job scripts)
 - `infra/docker-compose.yml` (local orchestration)
 - ARQ worker process (Phase 6 — Redis-backed async queue for on-demand tasks)
@@ -250,6 +265,24 @@ Price event / trade event
 ---
 
 ## Data Flow Overview
+
+Current market data sync:
+
+```
+IB Gateway (socket API, port 4002)
+        │  NautilusTrader HistoricInteractiveBrokersClient
+        ▼
+  apps/trading/data_sync  (one loop: top-up → history walk → gap repair)
+        │                         │
+        │                         └── Yahoo Finance, only for days IB lacks (scaled, logged)
+        ▼
+  Nautilus ParquetDataCatalog  data/nautilus_catalog/
+        │
+        ├── backtests (Nautilus engine)
+        └── API / dashboards (catalog reader: pending)
+```
+
+Earlier design (still what the API reads):
 
 ```
 IBKR (Client Portal Gateway)

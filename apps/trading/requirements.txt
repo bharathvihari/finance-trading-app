@@ -1,4 +1,8 @@
-nautilus_trader==1.220.0
+nautilus_trader[ib]==1.220.0
+pydantic>=2.11
+exchange_calendars>=4.5
+yfinance>=0.2.50
+pytest>=8
 pandas==2.3.2
 pyyaml==6.0.2
 python-dotenv==1.1.1

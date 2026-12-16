@@ -1,3 +1,5 @@
+> **Replaced (2026-12-16).** This design used the IBKR Client Portal Gateway and DuckDB + partitioned Parquet. The current sync is described in `docs/nautilus-data-sync.md` (runbook), `docs/nautilus-sync-how-it-works.md` (loop) and ADR-012 to ADR-015. Kept for history.
+
 PROJECT: Historical Market Data Backfill + Daily Incremental Updates  
 TARGET STACK:  
 - Data store: DuckDB + Parquet (on disk)  

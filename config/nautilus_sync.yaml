@@ -1,0 +1,104 @@
+# NautilusTrader-based market data sync (IBKR TWS -> Nautilus ParquetDataCatalog)
+#
+# Run from apps/trading:
+#   python -m data_sync.cli check-connection
+#   python -m data_sync.cli backfill       # single loop: top up every stock, finish unfinished history
+#   python -m data_sync.cli daily          # same loop (name used by the nightly schedule)
+#   python -m data_sync.cli status
+#   python -m data_sync.scheduler          # long-running, runs the backfill loop on the schedule below
+#
+# Environment overrides: TWS_HOST, TWS_PORT, TWS_CLIENT_ID
+
+job_name: nautilus_sync
+
+tws:
+  host: 127.0.0.1
+  # IB Gateway is the Nautilus standard: 4002 = paper, 4001 = live (TWS alternative: 7497 / 7496)
+  port: 4002
+  client_id: 1101
+  # REALTIME needs market data subscriptions for the instruments.
+  # If IB answers "No market data permissions" (error 162), switch to DELAYED_FROZEN.
+  market_data_type: REALTIME
+  connect_timeout_seconds: 30
+  # Nautilus adapter log level printed to stdout (DEBUG / INFO / WARNING / ERROR)
+  nautilus_log_level: WARNING
+
+catalog:
+  # Nautilus ParquetDataCatalog root (relative to repo root)
+  path: data/nautilus_catalog
+  # Merge the small per-run parquet files of each bar type after every run
+  consolidate_after_run: true
+
+bars:
+  # Nautilus BarSpecification; LAST maps to IB whatToShow=TRADES (unadjusted)
+  bar_spec: 1-DAY-LAST
+  use_rth: true
+  request_timeout_seconds: 120
+
+pacing:
+  # Nautilus does not throttle historical requests itself; this keeps us well
+  # inside IB's pacing rules (identical-request 15 s cooldown, 50 msg/s).
+  request_delay_seconds: 1.0
+  max_retries: 3
+  # Sleep before retrying after an IB pacing violation (error 162 "pacing")
+  pacing_backoff_seconds: [30, 60, 120]
+
+backfill:
+  # Walk backwards year by year until IB has no more data (or this floor year)
+  start_year: 1970
+  # Stop a symbol after this many consecutive empty years (listing date reached)
+  empty_years_to_stop: 2
+
+topup:
+  # Step 1 of every run, for every stock: re-request this many days before the newest stored bar
+  # (only bars not already stored are written)
+  overlap_days: 3
+  # Compare the re-fetched overlap days with what is stored. Differences are logged as
+  # "overlap_mismatch", recorded per stock in sync_state.json, and shown by `status`.
+  # Stored bars are never overwritten.
+  overlap_check: true
+  price_tolerance: 0.0001       # open/high/low/close must match within this
+  volume_tolerance_pct: 1.0     # IB sometimes revises the last day's volume slightly
+
+gaps:
+  # After a stock's history walk, compare stored days with the exchange trading calendar
+  # (data/calendars, from the exchange_calendars package) and re-ask IB for missing trading days.
+  # Days IB still doesn't send are recorded in sync_state.json and not re-asked every run.
+  check_after_backfill: true
+  cluster_days: 10
+  calendar_dir: data/calendars
+  # Days IB doesn't have: look them up on Yahoo, scaled to IB's numbers using the median
+  # IB/Yahoo ratio of nearby days. Each filled bar is recorded in
+  # data/nautilus_catalog/supplemental_bars.csv. Days Yahoo lacks, or shows with no trading, stay blank.
+  yahoo_fallback: true
+  factor_window_days: 30
+  max_factor_spread_pct: 3.0
+
+schedule:
+  enabled: true
+  # Local time in `timezone` at which the daily sync runs (after the US close)
+  time: "22:00"
+  timezone: America/New_York
+  weekdays_only: true
+  # If the scheduler starts after today's run time and today's run did not happen, run immediately
+  run_on_start_if_missed: true
+
+logging:
+  log_dir: data/logs
+
+universe:
+  equities:
+    NASDAQ:
+      priority_symbols: [NVDA, AAPL, MSFT, AMZN, GOOGL, GOOG, AVGO, META, TSLA, WMT, ASML, MU, AMD, COST, NFLX, PLTR, INTC, CSCO, LRCX, AMAT, KLAC, LIN, TMUS, PEP, TXN, AMGN, ADI, ARM, GILD, SHOP, ISRG, APP, BKNG, PDD, HON, QCOM, PANW, WDC, STX, MRVL, SBUX, VRTX, INTU, CRWD, CEG, CMCSA, MAR, ADBE, MELI, SNPS, CDNS, ABNB, ADP, CSX, DASH, REGN, ORLY, MNST, MDLZ, ROST, AEP, MPWR, CTAS, WBD, PCAR, FTNT, BKR, MSTR, NXPI, FAST, FER, ADSK, EA, FANG, XEL, EXC, IDXX, PYPL, ODFL, DDOG, CCEP, MCHP, ALNY, TRI, TTWO, ROP, KDP, GEHC, PAYX, AXON, CPRT, WDAY, INSM, CHTR, CTSH, DXCM, VRSK, ZS, TEAM, CSGP]
+      symbols: [SNDK, LITE, TER, EBAY, CRWV, ESLT, NBIS, FISV, UAL, KMB, 'ON', EXPE, GFS, FLEX, ALAB, NTRA, RVMD, STLD, CASY, CRDO, FTAI, BIIB, UTHR, VRSN, ULTA, ASTS, ARGX, TSCO, WWD, ZM, JBHT, EXE, RGLD, CHRW, MDB, RPRX, ROIV, RIVN, DLTR, MTSI, NTAP, ILMN, FSLR, FWONK, SMMT, INCY, EVRG, AFRM, LULU, LNT, FFIV, SSNC, CDW, SMCI, TLN, GRAB, PTC, NXT, TRMB, IREN, NDSN, JD, ASND, BBIO, LOGI, MEDP, CHKP, PODD, LECO, AKAM, BIDU, COO, TCOM, NBIX, RYAAY, FOX, KTOS, FOXA, PSKY, IONS, DPZ, OKTA, GEN, MDGL, GH, SNY, BNTX, ZBRA, WYNN, DKNG, NTNX, TTD, TEM, NWSA, AVAV, ICLR, DOCU, Z, HTHT, LLYVK, NWS, LLYVA, ZG, FWONA, AGPXX]
+    NYSE:
+      priority_symbols: [BRK.B, JPM, KHC]   # KHC moved from NASDAQ to NYSE (IB lists it on NYSE)
+      symbols: [V, KO]
+  # Same stock list as config/market_data.backfill.yaml (KHC moved to NYSE). Daily bars only.
+  # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
+  # AGPXX is a money market fund. They stay listed and are reported as unresolved.
+  # Indices need the IB exchange that lists them (not SMART). DJI is "INDU" in IB.
+  indices:
+    - { symbol: NDX, exchange: NASDAQ, priority: true }
+    - { symbol: SPX, exchange: CBOE, priority: true }
+    - { symbol: INDU, exchange: CME, local_symbol: DJI, priority: true }   # Dow Jones; Nautilus id ^DJI.CME

@@ -7,8 +7,8 @@ Monorepo scaffold for a personal finance and trading platform that can evolve to
 - Live and historical market data ingestion
 - NautilusTrader-based strategy execution (backtest/paper/live)
 - Multi-user dashboard backend APIs + WebSocket streaming
-- Angular frontend with configurable and drag/drop-ready dashboard widgets
-- Scheduled pipelines for backfills and incremental refreshes
+- Next.js + React frontend with configurable and drag/drop-ready dashboard widgets
+- Daily bar sync from Interactive Brokers through NautilusTrader (IB Gateway) into the Nautilus catalog, with a nightly schedule
 - Internet-accessible deployment via containerized services
 
 ## Repository layout
@@ -17,7 +17,7 @@ Monorepo scaffold for a personal finance and trading platform that can evolve to
 .
 |-- apps/
 |   |-- api/                # FastAPI + WebSocket + control APIs
-|   |-- web/                # Angular UI (dashboard + strategy control)
+|   |-- web/                # Next.js UI (dashboard + strategy control)
 |   |-- trading/            # NautilusTrader runners, adapters, strategies
 |   `-- workers/            # Backfill and daily/incremental jobs
 |-- libs/
@@ -95,7 +95,7 @@ All application features are complete. Future work is operational (monitoring, s
 | Component | Technology | Why |
 |-----------|-----------|-----|
 | App DB | PostgreSQL 18 | ACID guarantees, JSON support, TimescaleDB-ready |
-| Time-series / Analytics | DuckDB + Parquet | OLAP queries on partitioned historical data |
+| Time-series / Analytics | NautilusTrader ParquetDataCatalog | Daily bars synced from IBKR (ADR-013) |
 | Cache / Pub-Sub | Redis 7 | Low-latency live data, connection sockets |
 | Backend API | FastAPI | Async Python, type-safe, auto-documentation |
 | Charts | TradingView Lightweight Charts | Production-grade, lightweight, no vendor lock-in |
