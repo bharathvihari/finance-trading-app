@@ -23,7 +23,7 @@
 > **Current data path (2026-12-16, ADR-012 to ADR-015):** daily bars are synced by
 > `apps/trading/data_sync/` through the NautilusTrader IB adapter and IB Gateway, and stored in the Nautilus
 > catalog at `data/nautilus_catalog/`. One loop does history and nightly updates; see
-> `docs/nautilus-sync-how-it-works.md`. The Postgres/Parquet tiers below describe the earlier design and the store
+> `docs/data-sync/how-it-works.md`. The Postgres/Parquet tiers below describe the earlier design and the store
 > the API still reads from until it is pointed at the catalog.
 
 Physical components (current):

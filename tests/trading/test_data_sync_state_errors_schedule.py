@@ -70,3 +70,17 @@ def test_schedule_same_day_when_before_time() -> None:
     schedule = ScheduleConfig(time="22:00", timezone="UTC", weekdays_only=False)
     now = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
     assert compute_next_run(now, schedule) == datetime(2026, 12, 16, 22, 0, tzinfo=timezone.utc)
+
+
+def test_invalid_end_time_means_no_older_data() -> None:
+    from data_sync.ib_errors import IbErrorKind, classify
+    assert classify(162, "Historical Market Data Service error message:Invalid end time") is IbErrorKind.NO_DATA
+    assert classify(162, "Historical Market Data Service error message:API historical data query cancelled") is IbErrorKind.OTHER
+
+
+def test_parse_head_timestamp_formats() -> None:
+    from data_sync.head_timestamp import parse_head_timestamp
+    assert parse_head_timestamp("345479400").date().isoformat() == "1980-12-12"
+    assert parse_head_timestamp("19801212-14:30:00").date().isoformat() == "1980-12-12"
+    assert parse_head_timestamp("19801212 14:30:00").date().isoformat() == "1980-12-12"
+    assert parse_head_timestamp("") is None

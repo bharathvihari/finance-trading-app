@@ -20,6 +20,7 @@ from nautilus_trader.model.instruments import Instrument
 from . import trading_calendar
 from .catalog_store import CatalogStore
 from .config import SyncConfig
+from .head_timestamp import HeadTimestampRequester, parse_head_timestamp
 from .ib_errors import IbErrorKind, IbErrorRecorder
 from .jsonl_logger import JsonlLogger
 from .state import SyncState, SyncStateStore, utc_now_iso
@@ -142,6 +143,7 @@ class NautilusIbSync:
         self.dry_run = dry_run
         self._client = None
         self._recorder: IbErrorRecorder | None = None
+        self._head: HeadTimestampRequester | None = None
         self._resolved: dict[str, Instrument] = {}
         # Swappable for tests: (ticker, start, end) -> frame indexed by date.
         self.yahoo_fetcher = fetch_yahoo
@@ -167,6 +169,9 @@ class NautilusIbSync:
         )
         self._recorder = IbErrorRecorder(self._client._client)
         self._recorder.install()
+        self._head = HeadTimestampRequester(self._client._client)
+        if not self._head.install():
+            self._head = None
         try:
             await asyncio.wait_for(self._client.connect(), timeout=tws.connect_timeout_seconds)
         except (asyncio.TimeoutError, TimeoutError) as exc:
@@ -256,15 +261,18 @@ class NautilusIbSync:
             self._recorder.drain()
             started = time.monotonic()
             try:
-                bars = await self._client.request_bars(
-                    bar_specifications=[bars_cfg.bar_spec],
-                    end_date_time=_naive_utc(end),
-                    tz_name="UTC",
-                    start_date_time=_naive_utc(start) if start is not None else None,
-                    duration=duration,
-                    contracts=[item.to_ib_contract()],
-                    use_rth=bars_cfg.use_rth,
-                    timeout=bars_cfg.request_timeout_seconds,
+                bars = await self._await_watching_errors(
+                    self._client.request_bars(
+                        bar_specifications=[bars_cfg.bar_spec],
+                        end_date_time=_naive_utc(end),
+                        tz_name="UTC",
+                        start_date_time=_naive_utc(start) if start is not None else None,
+                        duration=duration,
+                        contracts=[item.to_ib_contract()],
+                        use_rth=bars_cfg.use_rth,
+                        timeout=bars_cfg.request_timeout_seconds,
+                    ),
+                    default=[],
                 )
             except Exception as exc:  # adapter-level exception, not an IB error code
                 bars = []
@@ -314,6 +322,73 @@ class NautilusIbSync:
             # Empty with no error reported: IB simply had nothing for this window.
             await asyncio.sleep(pacing.request_delay_seconds)
             return []
+
+    async def _await_watching_errors(self, coro, default):
+        """Await an IB request, but stop waiting once IB reports a final error for it.
+
+        Nautilus does not resolve a historical request when IB answers with an error
+        such as 162 "no data" or "Invalid end time", so without this every such answer
+        costs the full request timeout. Requests run one at a time, so any error
+        recorded while waiting belongs to this request.
+        """
+        final = {
+            IbErrorKind.NO_DATA,
+            IbErrorKind.PACING,
+            IbErrorKind.NO_PERMISSION,
+            IbErrorKind.NO_SECURITY_DEFINITION,
+            IbErrorKind.CONNECTIVITY,
+        }
+        task = asyncio.ensure_future(coro)
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=0.25)
+            if done:
+                return task.result()
+            peek = getattr(self._recorder, "peek", None)
+            if peek is not None and any(err.kind in final for err in peek()):
+                await asyncio.sleep(0.5)  # let any trailing messages for the request arrive
+                if task.done():
+                    return task.result()
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+                return default
+
+    async def _earliest_available(self, item: UniverseInstrument) -> pd.Timestamp | None:
+        """Earliest date IB has data for this stock (IB head timestamp), cached in state."""
+        st = self.state.instrument(item.instrument_id.value)
+        if st.head_timestamp:
+            return pd.Timestamp(st.head_timestamp)
+        if self._head is None or self._recorder is None:
+            return None
+        self._recorder.drain()
+        try:
+            _, raw = await self._await_watching_errors(
+                self._head.request(
+                    item.to_ib_contract(),
+                    use_rth=self.cfg.bars.use_rth,
+                    timeout=min(60.0, float(self.cfg.bars.request_timeout_seconds)),
+                ),
+                default=(-1, None),
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to the empty-year walk
+            raw = None
+            self.log.log("head_timestamp_exception", instrument_id=item.instrument_id.value, error=repr(exc))
+        errors = self._recorder.drain()
+        self._count_request()
+        head = parse_head_timestamp(raw) if raw else None
+        self.log.log(
+            "head_timestamp",
+            instrument_id=item.instrument_id.value,
+            earliest=head.date().isoformat() if head is not None else None,
+            raw=raw,
+            errors=[f"{e.code}: {e.message}" for e in errors],
+        )
+        if head is not None:
+            st.head_timestamp = head.isoformat()
+        await asyncio.sleep(self.cfg.pacing.request_delay_seconds)
+        return head
 
     def _count_request(self) -> None:
         self._summary.requests += 1
@@ -426,13 +501,26 @@ class NautilusIbSync:
             return
         self._summary.history_walks += 1
 
-        # Step 2: walk backwards one year at a time from the oldest stored bar (or from now).
+        # Step 2: walk backwards one year at a time from the oldest stored bar (or from now),
+        # down to the earliest date IB has data for (its "head timestamp"). Without a head
+        # timestamp, stop after `empty_years_to_stop` empty years instead.
+        if force:
+            st.head_timestamp = None
+        head = await self._earliest_available(item)
+        head_day = head.normalize() if head is not None else None
         cursor_end = first_ts.normalize() if first_ts is not None else now
         empty_streak = 0 if force else st.consecutive_empty_years
         if force:
             st.history_complete = False
 
-        while cursor_end.year >= cfg.start_year and empty_streak < cfg.empty_years_to_stop:
+        stop_reason = "start_year"
+        while cursor_end.year >= cfg.start_year:
+            if head_day is not None and cursor_end <= head_day:
+                stop_reason = "reached_earliest_ib_date"
+                break
+            if empty_streak >= cfg.empty_years_to_stop:
+                stop_reason = "empty_years"
+                break
             bars = await self._request(item, end=cursor_end, duration="1 Y")
             self._summary.bars_fetched += len(bars)
             written = self._write(bars)
@@ -471,7 +559,8 @@ class NautilusIbSync:
             "instrument_backfilled",
             instrument_id=key,
             earliest_year_checked=st.earliest_year_checked,
-            stopped_on_empty_years=empty_streak >= cfg.empty_years_to_stop,
+            earliest_ib_date=head_day.date().isoformat() if head_day is not None else None,
+            stopped=stop_reason,
         )
 
     # ----------------------------------------------------------------- gaps

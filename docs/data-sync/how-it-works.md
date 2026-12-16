@@ -66,21 +66,35 @@ A mismatch means something is wrong, for example a corrected trade or a bad earl
 Stored bars are never overwritten, and the new days are still saved. The flag stays until you clear it.
 Tolerances, and switching the check off, are in the `topup` section of `config/nautilus_sync.yaml`.
 
-**Step 2: walk back year by year.**
+**Step 2: walk back year by year, down to IB's earliest date.**
+
+First the sync asks IB for the earliest date it has data for this stock. This is IB's standard
+"head timestamp" request (`reqHeadTimeStamp`). It answers in under a second, and the answer is kept in
+`sync_state.json`, so it is asked only once per stock.
 
 ```
-end date = oldest stored bar     (or today, if the stock has no data yet)
+earliest = IB's earliest date for the stock   (asked once, then remembered)
+end date = oldest stored bar                   (or today, if the stock has no data yet)
 repeat:
+    stop if end date <= earliest               (nothing older exists at IB)
     ask IB for 1 year of daily bars ending at the end date
     save only the bars not already stored
     IB returned bars?   end date = oldest bar received, empty-year count = 0
     IB returned none?   end date = end date - 365 days, empty-year count + 1
-until empty-year count reaches 2   (IB has nothing older: the stock's first trading day is reached)
+until empty-year count reaches 2   (only matters if IB gave no earliest date)
    or end date passes 1970          (safety floor)
 mark the stock "history complete"
 ```
 
+The window that reaches the earliest date still includes it: each request ends at 00:00 UTC of the
+oldest stored day, which is the evening before in New York, so that earlier day is inside the window.
+
 Progress is saved after every year, not just at the end of the stock.
+
+Why the earliest date matters: without it, the walk only learned it had gone past a stock's first day by
+asking for years that turned out empty. IB does not answer such requests with an empty result. It either
+stays silent or replies with an error ("Invalid end time", "no data"), and each one cost the full 2-minute
+request timeout plus retries. That was 5–15 wasted minutes per stock. Now the walk never asks for those years.
 
 **Step 3: gap check against the trading calendar.** After the year walk, the sync looks for trading days with no bar:
 
@@ -128,9 +142,9 @@ Real result for AAPL: 7 trading days were missing from IB. Six were filled from 
 | 1 | 1 year ending today | about 250 bars, saved |
 | 2 | 1 year ending at the oldest bar from request 1 | about 250 bars, saved |
 | … | one year further back each time | … |
+| 0 | IB's earliest date for AAPL | 1980-12-12 |
 | about 46 | 1 year ending in December 1981 | bars back to 1980-12-12, AAPL's first trading day |
-| +1 | 1 year ending 1980-12-12 | nothing, empty-year count 1 |
-| +2 | the year before that | nothing, empty-year count 2, stop |
+| — | end date is now 1980-12-12, the earliest date | stop, no extra requests |
 
 AAPL is then marked complete, and the loop moves on to the next stock, MSFT.
 
@@ -139,7 +153,8 @@ AAPL is then marked complete, and the loop moves on to the next stock, MSFT.
 | Situation | What happens |
 |---|---|
 | Run stopped halfway, by you or a crash | Next run restarts the year walk from the oldest stored bar. Finished stocks are skipped. |
-| IB doesn't know the stock, or you have no permission for it | Marked unresolved. The run continues with the next stock. |
+| IB doesn't know the stock, or you have no permission for it | Marked unresolved. The run continues with the next stock. For example, the Dow (`^DJI.CME`) needs a CME index data subscription this account doesn't have. |
+| IB gives no earliest date | The walk falls back to stopping after 2 empty years. |
 | IB keeps failing for one stock after retries | That stock is counted as failed. The run continues with the next stock. |
 | Connection to IB Gateway lost | Progress is saved and the whole run stops. |
 
@@ -167,7 +182,11 @@ From the next run on, it only gets the top-up.
 
 - One request at a time, with a 1 second pause after each.
 - If IB reports a pacing violation, the sync waits 30, then 60, then 120 seconds and retries.
-- "IB has no data for this year" is not retried. It just counts towards the 2-empty-years stop.
+- "IB has no data for this year" and "Invalid end time" are not retried. They count as an empty year.
+- The sync stops waiting as soon as IB reports an error for a request, instead of sitting out the 2-minute
+  timeout. Nautilus doesn't end a request on an IB error by itself.
+- Typical cost: about 1 request per year of history, roughly 2 seconds each, plus 1 for the earliest date.
+  A stock with 25 years of history takes about a minute. A normal night is 1 request per stock.
 - If the connection to IB Gateway drops, the run stops and saves its progress.
 
 ## Daily schedule

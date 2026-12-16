@@ -17,7 +17,11 @@ step is extra code and extra ways to fail. Adding a new stock also needed a deci
   1. *Top-up:* ask IB for (newest stored day − 3 days) up to now; check the 3 overlap days against stored bars;
      save only days not yet stored. Today's bar is never saved before 17:00 New York (session closed).
   2. *History walk* (only until the stock is marked complete): ask for one year at a time, ending at the oldest
-     stored day, walking back until IB returns 2 empty years in a row or 1970.
+     stored day, walking back to the earliest date IB has data for (IB's head timestamp, `reqHeadTimeStamp`,
+     asked once per stock and kept in state). If IB gives no earliest date, stop after 2 empty years or at 1970.
+     *(Amended 2026-12-16: the first version stopped only on 2 empty years. IB answers requests before a
+     stock's first day with silence or an "Invalid end time" error, each costing the full 2-minute timeout,
+     so that cost 5–15 minutes per stock.)*
   3. *Gap check and repair* against the trading calendar (ADR-015).
   4. Mark history complete. On later nights only step 1 runs, so a normal night costs one request per stock.
 - **Window edges:** each history request ends at 00:00 UTC of the oldest stored day (evening of the previous day in

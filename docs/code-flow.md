@@ -138,7 +138,7 @@ and how the major flows are implemented end-to-end. Updated after each implement
 
 ## 2. Data Ingestion Flow — Backfill
 
-> **Replaced (2026-12-16).** Sections 2–4 describe the old Client Portal Gateway pipeline. The current sync is described in `docs/nautilus-data-sync.md` (runbook), `docs/nautilus-sync-how-it-works.md` (loop) and ADR-012 to ADR-015. Kept for history.
+> **Replaced (2026-12-16).** Sections 2–4 describe the old Client Portal Gateway pipeline. The current sync is described in `docs/data-sync/runbook.md` (runbook), `docs/data-sync/how-it-works.md` (loop) and ADR-012 to ADR-015. Kept for history.
 
 **Entry point:** `apps/workers/jobs/backfill.py::run_backfill()`
 **Config:** `config/market_data.backfill.yaml`

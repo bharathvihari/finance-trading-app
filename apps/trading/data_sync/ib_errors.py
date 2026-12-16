@@ -53,6 +53,11 @@ def classify(code: int, message: str) -> IbErrorKind:
             return IbErrorKind.NO_PERMISSION
         if "no data" in text or "returned no data" in text or "no historical data" in text:
             return IbErrorKind.NO_DATA
+        if "invalid end time" in text:
+            # IB rejects end dates before the contract's first data point: nothing older exists.
+            return IbErrorKind.NO_DATA
+        if "no head time stamp" in text:
+            return IbErrorKind.NO_DATA
         return IbErrorKind.OTHER
     if code == 10314:
         return IbErrorKind.OTHER
@@ -92,6 +97,10 @@ class IbErrorRecorder:
     def drain(self) -> list[IbError]:
         events, self._events = self._events, []
         return [event for event in events if event.kind is not IbErrorKind.INFO]
+
+    def peek(self) -> list[IbError]:
+        """Errors recorded so far for the request in flight, without clearing them."""
+        return [event for event in self._events if event.kind is not IbErrorKind.INFO]
 
     def peek_connectivity_lost(self) -> bool:
         return any(event.kind is IbErrorKind.CONNECTIVITY for event in self._events)

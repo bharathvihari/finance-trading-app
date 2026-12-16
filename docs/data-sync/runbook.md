@@ -67,8 +67,8 @@ Exit codes: 0 means OK, 1 means some instruments failed, 2 means TWS is unreacha
 
 - **One loop.** Every run goes stock by stock, priority list first. Each stock is topped up from its newest stored bar
   (with 3 days of overlap, checked against what is stored). Until a stock's history is finished, the loop also walks back
-  one year per request, checks for missing trading days, and fills days IB lacks from Yahoo.
-  Details are in `docs/nautilus-sync-how-it-works.md`.
+  one year per request down to IB's earliest date for the stock (its head timestamp, asked once), checks for missing trading days, and fills days IB lacks from Yahoo.
+  Details are in `docs/data-sync/how-it-works.md`.
 - **Idempotent writes.** Bars that already exist are dropped before writing, so reruns never duplicate data.
 - **Pacing.** Requests run one at a time with a delay between them. An IB pacing violation (error 162) triggers a
   backoff of 30, 60 and then 120 seconds before retrying. Nautilus does not throttle historical requests by itself.

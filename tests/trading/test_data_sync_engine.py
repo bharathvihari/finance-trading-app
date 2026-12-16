@@ -42,6 +42,9 @@ class FakeRecorder:
     def drain(self) -> list[IbError]:
         return self.pending.pop(0) if self.pending else []
 
+    def peek(self) -> list[IbError]:
+        return list(self.pending[0]) if self.pending else []
+
 
 class FakeHistoricClient:
     """Serves weekday bars between `available_from` and `available_to`."""
@@ -385,3 +388,62 @@ def test_yahoo_ticker_mapping() -> None:
     assert yahoo_ticker(UniverseInstrument("SPX", "CBOE", "index")) == "^GSPC"
     assert yahoo_ticker(UniverseInstrument("INDU", "CME", "index")) == "^DJI"
     assert yahoo_ticker(UniverseInstrument("NDX", "NASDAQ", "index")) == "^NDX"
+
+
+class FakeHead:
+    """Stands in for HeadTimestampRequester: answers with a fixed earliest date."""
+
+    def __init__(self, raw: str | None) -> None:
+        self.raw = raw
+        self.calls = 0
+
+    async def request(self, contract, use_rth, timeout, what_to_show="TRADES"):
+        self.calls += 1
+        return 1, self.raw
+
+
+def test_walk_stops_at_ib_earliest_date_without_empty_years(harness, monkeypatch) -> None:
+    sync, store, universe, bar_type, fake = harness
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    sync._head = FakeHead(str(int(pd.Timestamp("2021-03-01 14:30", tz="UTC").timestamp())))
+
+    asyncio.run(sync.backfill(universe))
+
+    frame = store.bars_to_frame(store.read_bars(bar_type))
+    assert len(frame) == len(fake.available)  # whole history, nothing missed at the start
+    history = [r for r in fake.requests if r["duration"] == "1 Y"]
+    assert all(r["end"] > pd.Timestamp("2021-03-01", tz="UTC") for r in history)  # never asks before IB's first day
+    st = sync.state.instrument("AAPL.NASDAQ")
+    assert st.history_complete and st.consecutive_empty_years == 0
+    assert st.head_timestamp.startswith("2021-03-01")
+    assert sync._head.calls == 1
+
+
+def test_stored_history_already_at_earliest_date_needs_no_walk(harness, monkeypatch) -> None:
+    sync, store, universe, bar_type, fake = harness
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    store.write_bars([_bar(bar_type, d) for d in fake.available])  # e.g. AAPL already back to its first day
+    sync._head = FakeHead("20210301-14:30:00")
+
+    asyncio.run(sync.backfill(universe))
+
+    assert [r for r in fake.requests if r["duration"] == "1 Y"] == []
+    assert sync.state.instrument("AAPL.NASDAQ").history_complete is True
+
+
+def test_ib_error_stops_waiting_without_full_timeout(harness) -> None:
+    sync, store, universe, bar_type, fake = harness
+    sync._recorder.pending = [[IbError(1, 162, "Historical Market Data Service error message:Invalid end time")]]
+
+    async def never_answers():
+        await asyncio.sleep(60)
+        return ["late"]
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        result = await sync._await_watching_errors(never_answers(), default=[])
+        return result, loop.time() - started
+
+    result, elapsed = asyncio.run(run())
+    assert result == [] and elapsed < 5

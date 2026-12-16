@@ -1,7 +1,7 @@
 > **Copied from the `data-sync-nautilus` branch on 2026-12-16, when that branch was deleted.** Section 1 ("Where
 > things stand today") was written on the work machine on 2026-12-16 before the home-laptop work was pushed, and is
 > out of date: price data is now synced through NautilusTrader and IB Gateway into `data/nautilus_catalog/` by
-> `apps/trading/data_sync/` (see ADR-012 to ADR-015 and `docs/nautilus-sync-how-it-works.md`). The
+> `apps/trading/data_sync/` (see ADR-012 to ADR-015 and `docs/data-sync/how-it-works.md`). The
 > `apps/market_data_sync/` folder it mentions was not kept; its stock list was merged into
 > `config/nautilus_sync.yaml`. The plan's order (data → dashboards → paper trading → live trading) still stands.
 

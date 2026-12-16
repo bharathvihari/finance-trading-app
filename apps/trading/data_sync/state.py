@@ -28,6 +28,7 @@ def parse_utc(value: str | None) -> datetime | None:
 class InstrumentState:
     history_complete: bool = False
     earliest_year_checked: int | None = None
+    head_timestamp: str | None = None  # earliest date IB has data for (reqHeadTimeStamp)
     consecutive_empty_years: int = 0
     unresolved: bool = False
     unresolved_reason: str | None = None

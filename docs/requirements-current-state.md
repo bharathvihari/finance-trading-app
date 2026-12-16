@@ -12,7 +12,7 @@ Build a personal-first finance trading platform that can scale to multi-user usa
 - Data quality: 3-day overlap consistency check, gap check against NYSE/NASDAQ trading calendars, and a Yahoo
   fallback, with provenance, for days IB does not have (ADR-015).
 - Scope: daily bars only, for the instrument list in the config (~213 instruments: NASDAQ, NYSE, NDX/SPX/Dow indices).
-- Runbook: `docs/nautilus-data-sync.md`; loop explainer: `docs/nautilus-sync-how-it-works.md`.
+- Runbook: `docs/data-sync/runbook.md`; loop explainer: `docs/data-sync/how-it-works.md`.
 - The earlier Client Portal Gateway pipeline (`apps/workers/jobs/backfill.py`, partitioned Parquet + DuckDB metadata)
   is no longer the data path.
 - Pending: the API and dashboards still read bars from the old Postgres/Parquet store and need a catalog reader.
