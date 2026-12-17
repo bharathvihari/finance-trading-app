@@ -4,8 +4,9 @@
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js 14 + React + TypeScript |
-| Charts | TradingView Lightweight Charts (framework-agnostic adapter) |
+| Dashboard shell (trial) | FINOS Workspace, self-hosted, fed by our API as a data backend (ADR-016) |
+| Frontend | Next.js 14 + React + TypeScript (on hold during the FINOS trial, ADR-006) |
+| Charts | TradingView Lightweight Charts 5.4 (framework-agnostic adapter; bundled in FINOS HTML widgets) |
 | Dashboard layout | react-grid-layout |
 | Backend API | FastAPI (Python 3.12) |
 | Auth | JWT — python-jose + passlib/bcrypt |
@@ -14,7 +15,7 @@
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
 | Live updates / cache | Redis 7 |
 | Async job queue | ARQ (Redis-backed, async Python) |
-| Local orchestration | Docker Compose |
+| Local orchestration | Docker Compose (home laptop only) |
 
 ---
 
@@ -76,6 +77,8 @@ Physical components:
 - `apps/api/app/api/routes/` — auth, users, bars, dashboard, strategies
 - `apps/api/app/api/schemas/` — Pydantic response models (ChartSeries, etc.)
 - `apps/api/app/ws/manager.py` — WebSocket connection manager
+- `apps/api/app/api/routes/workspace.py` — FINOS Workspace data backend (widgets.json + widget endpoints, ADR-016);
+  `apps/api/app/workspace_backend.py` runs it alone; chart library in `apps/api/app/static/vendor/lightweight-charts/`
 
 ### API routes (current)
 
@@ -188,6 +191,16 @@ Physical components:
 | `wss://api/ws/portfolio:{portfolio_id}?token=<jwt>` | ✓ owner | Live portfolio unrealized P&L delta |
 | `wss://api/ws/alerts:{user_id}?token=<jwt>` | ✓ self | Alert trigger notifications |
 
+**FINOS Workspace data backend** (ADR-016; mounted under `/workspace` in the main API, or at the root by
+`app/workspace_backend.py` on port 5050). Auth: `X-Workspace-Key` header when `WORKSPACE_BACKEND_KEY` is set.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/widgets.json` | Widgets offered to FINOS Workspace (currently `price_chart`) |
+| GET | `/apps.json` | Ready-made dashboards (none yet) |
+| GET | `/instrument_options` | Instrument drop-down: every stored daily series, e.g. `AAPL.NASDAQ` |
+| GET | `/price_chart` | HTML page (Lightweight Charts) for `instrument`, `period`, `overlays`, `volume`, `theme`; rows with `raw=true` |
+
 ---
 
 ## 4) Frontend (Next.js)
@@ -197,6 +210,12 @@ Logical responsibilities:
 - Strategy configuration, deployment, and monitoring
 - Historical analytics and charting
 - Multi-panel drag-and-drop layout
+
+Current path (trial, ADR-016): FINOS Workspace runs as its own app from a clone beside this repo
+(`TradingApp/finos-workspace/`). Dashboards, layout, users and sharing come from it; every widget comes from our API
+(`/widgets.json`). Setup: `docs/finos-workspace-setup.md`. Options compared: `docs/dashboard-options-research.md`.
+
+Fallback / later path:
 
 Physical components:
 - `apps/web/` (to be scaffolded)

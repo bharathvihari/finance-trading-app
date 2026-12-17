@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # --- Cache (Redis) ---
     cache_enabled: bool = True
 
+    # --- FINOS Workspace data backend (app/api/routes/workspace.py) ---
+    # When set, requests must send it in the X-Workspace-Key header.
+    workspace_backend_key: str = ""
+
     @field_validator("nautilus_catalog_path", "nautilus_sync_config")
     @classmethod
     def _from_repo_root(cls, value: str) -> str:

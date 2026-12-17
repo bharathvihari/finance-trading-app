@@ -3,6 +3,8 @@
 ## Status
 Accepted
 
+Update 2026-12-17: the first chart is an HTML widget for FINOS Workspace (ADR-016). It is drawn with Lightweight Charts 5.4.0, bundled in `apps/api/app/static/vendor/lightweight-charts/` and inlined into the page by `apps/api/app/api/routes/workspace.py`. Indicators are still computed in Python (`app/lib/indicators.py`).
+
 ## Context
 The dashboard needs professional-grade financial charting: candlestick, line, area, histogram
 series; crosshair sync; event markers (dividends, splits, earnings); user annotations.

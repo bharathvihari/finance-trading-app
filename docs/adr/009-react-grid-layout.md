@@ -3,6 +3,8 @@
 ## Status
 Accepted (planned — implementation in frontend Phase)
 
+Update 2026-12-17: during the FINOS Workspace trial (ADR-016), the dashboard grid is FINOS's own, which is also built on react-grid-layout. Our own grid is only needed if the trial fails.
+
 ## Context
 Dashboard requirements §2 specify multi-panel layouts with drag-and-drop, resizing, and
 per-widget full-screen mode. The layout must be user-defined and persisted to Postgres

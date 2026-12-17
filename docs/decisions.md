@@ -41,6 +41,7 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 | 013 | 2026-12-16 | NautilusTrader ParquetDataCatalog stores all daily bars |
 | 014 | 2026-12-16 | One sync loop, priority stocks first, nightly run on Nautilus's clock |
 | 015 | 2026-12-16 | Data quality: 3-day overlap check, trading-calendar gap check, Yahoo fallback only for IB-missing days |
+| 016 | 2026-12-17 | Trial FINOS Workspace as the dashboard shell; our API serves its widgets (first: Lightweight Charts price chart) |
 
 ### Smaller decisions (2026-12-16)
 - Daily bars only, unadjusted, regular trading hours; only the instruments listed in `config/nautilus_sync.yaml`.
@@ -61,3 +62,22 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 - No on-demand IBKR fetch from the API: the sync is the only catalog writer (Nautilus allows one writer).
   A new symbol is added to `config/nautilus_sync.yaml` and arrives with the next sync run.
 - NautilusTrader 1.220.0 is no longer on PyPI; requirements files add Nautilus's own package index.
+- Dashboards (see ADR-016 and `docs/dashboard-options-research.md`):
+  - No complete open-source app is adopted. Ghostfolio, Wealthfolio, Sure and Fincept are AGPL and keep their own
+    price stores. The OpenBB Workspace snapshot needs paid AG Grid/AG Charts and TradingView Advanced Charts.
+  - Ideas are borrowed instead: portfolio risk checks, dividend calendar, cost-basis methods, QuantStats-style reports,
+    watchlist, IBKR statement import.
+  - Third-party code is cloned **beside** the repo (`TradingApp/finos-workspace/`,
+    `TradingApp/openbb-workspace-snapshot/`), never inside it. Modules are not copied out of it.
+- Comparing markets with different trading days (design, not built yet):
+  - keep each bar on its exchange's local trading date;
+  - offer "common days only" or "carry last close forward";
+  - index every line to 100 on the same start date;
+  - add a currency switch and a next-day option for correlation.
+- Tick-by-tick data stays out of scope for now. Readiness: the Nautilus catalog can store ticks, the WebSocket/Redis
+  channels are already designed, and Perspective is the candidate for fast live tables.
+- Docker runs on the home laptop only (ADR-011 update). The FINOS data backend runs on the host next to the catalog.
+- `CLAUDE.md` was added to the repo (copied from the agentmesh project, paths adapted). It asks for:
+  - edit logs in `docs/edits/`;
+  - the history log in `docs/evolution/project_evolution_challenges.md`;
+  - ADRs here, plus updates to `docs/architecture.md`.

@@ -22,6 +22,7 @@ from app.api.routes.portfolios import router as portfolios_router
 from app.api.routes.strategies import router as strategies_router
 from app.api.routes.strategy_control import router as strategy_control_router
 from app.api.routes.users import router as users_router
+from app.api.routes.workspace import router as workspace_router
 from app.auth.jwt import decode_access_token
 from app.core.config import settings
 from app.lib.arq_pool import create_arq_pool
@@ -110,6 +111,8 @@ app.include_router(strategies_router,     prefix="/api/v1")
 app.include_router(backtests_router,      prefix="/api/v1")
 app.include_router(jobs_router,           prefix="/api/v1")
 app.include_router(market_metrics_router, prefix="/api/v1")
+# FINOS Workspace data backend (also runs alone: app/workspace_backend.py)
+app.include_router(workspace_router,      prefix="/workspace")
 
 
 # ------------------------------------------------------------------

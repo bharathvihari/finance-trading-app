@@ -193,3 +193,7 @@ Docker waits for dependent services to report healthy before starting downstream
 - Nginx: https://nginx.org/en/docs/
 - Docker best practices: https://docs.docker.com/develop/dev-best-practices/
 - OWASP TLS Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Protection_Cheat_Sheet.html
+
+## Update 2026-12-17: where Docker runs
+- Docker (this compose stack and the FINOS Workspace stack, ADR-016) runs on the **home laptop only**. The work laptop is not used for Docker with finance apps: there, code is prepared and tested without Docker.
+- The FINOS Workspace data backend (`app/workspace_backend.py`) runs on the host, not in a container, because the Nautilus catalog is written on the host. FINOS reaches it through `host.docker.internal`.

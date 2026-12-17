@@ -3,6 +3,8 @@
 ## Status
 Accepted (supersedes earlier Angular assumption in architecture.md)
 
+Update 2026-12-17: on hold while FINOS Workspace is tried as the dashboard shell (ADR-016). This plan applies again if the trial fails. `apps/web/package.json` still lists Angular + gridstack, which conflicts with this ADR; settle it when the trial ends.
+
 ## Context
 The original `docs/architecture.md` noted Angular + ngx-echarts + gridstack as the frontend
 stack. This was an early placeholder. The stack was revisited before any frontend code was written.
