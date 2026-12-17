@@ -213,7 +213,7 @@ def update_portfolio(
         return _row_to_portfolio(cur.fetchone())
 
 
-@router.delete("/{portfolio_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{portfolio_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_portfolio(
     portfolio_id: str,
     current_user: CurrentUser = Depends(get_current_user),
@@ -334,7 +334,7 @@ def update_position(
     return _row_to_position(row)
 
 
-@router.delete("/{portfolio_id}/positions/{position_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{portfolio_id}/positions/{position_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_position(
     portfolio_id: str,
     position_id: str,

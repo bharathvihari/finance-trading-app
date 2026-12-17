@@ -1,27 +1,22 @@
 """
 On-demand job management.
 
-GET  /api/v1/jobs/{job_id}   — check status of an enqueued ARQ job
-POST /api/v1/jobs/fetch-bars — trigger an on-demand IBKR bar fetch for a symbol
+GET  /api/v1/jobs/{job_id}             — check status of an enqueued ARQ job
+POST /api/v1/jobs/precompute-metrics   — recompute rolling metrics now
+
+Price data is not fetched on demand: the IBKR price sync (apps/trading/data_sync)
+is the only writer of the Nautilus catalog. To add a symbol, put it in
+config/nautilus_sync.yaml; the next sync run downloads its full history.
 """
 from __future__ import annotations
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from app.auth.dependencies import CurrentUser, get_current_user
 from app.lib.arq_pool import get_arq_pool, get_job_status
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
-
-
-class FetchBarsJobRequest(BaseModel):
-    symbol: str
-    exchange: str
-    asset_class: str = "equity"
-    frequency: str = "daily"
 
 
 class JobStatusResponse(BaseModel):
@@ -32,21 +27,18 @@ class JobStatusResponse(BaseModel):
 
 
 @router.post(
-    "/fetch-bars",
+    "/precompute-metrics",
     response_model=JobStatusResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-async def trigger_fetch_bars(
-    body: FetchBarsJobRequest,
+async def trigger_precompute_metrics(
     request: Request,
     _: CurrentUser = Depends(get_current_user),
 ) -> JobStatusResponse:
     """
-    Enqueue an on-demand IBKR bar fetch for a symbol that has no local data.
+    Enqueue a rolling-metrics recomputation (normally run nightly by cron).
 
-    Returns 202 Accepted with a job_id immediately. The client should poll
-    GET /jobs/{job_id} for completion, then re-fetch the bars.
-    The WebSocket channel 'job:{job_id}' will also push a notification when done.
+    Returns 202 Accepted with a job_id immediately; poll GET /jobs/{job_id}.
     """
     pool = await get_arq_pool(request)
     if pool is None:
@@ -54,13 +46,7 @@ async def trigger_fetch_bars(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Job queue is unavailable. Check Redis connection.",
         )
-    job = await pool.enqueue_job(
-        "fetch_bars_task",
-        symbol=body.symbol.upper(),
-        exchange=body.exchange.upper(),
-        asset_class=body.asset_class.lower(),
-        frequency=body.frequency.lower(),
-    )
+    job = await pool.enqueue_job("precompute_metrics_task")
     return JobStatusResponse(job_id=job.job_id, status="queued")
 
 

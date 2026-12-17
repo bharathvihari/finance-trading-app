@@ -142,7 +142,7 @@ def update_strategy(
     return _row_to_strategy(_get_strategy_or_404(conn, strategy_id, str(current_user.id)))
 
 
-@router.delete("/{strategy_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{strategy_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_strategy(
     strategy_id: str,
     current_user: CurrentUser = Depends(get_current_user),

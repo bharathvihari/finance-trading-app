@@ -8,12 +8,11 @@ and how the major flows are implemented end-to-end. Updated after each implement
 ## Table of Contents
 
 1. [System Map](#1-system-map)
-2. [Data Ingestion Flow — Backfill](#2-data-ingestion-flow--backfill)
-3. [Data Ingestion Flow — Daily Incremental](#3-data-ingestion-flow--daily-incremental)
-4. [Cold Archival Flow](#4-cold-archival-flow)
+2. [Price Data Sync (NautilusTrader → catalog)](#2-price-data-sync-nautilustrader--catalog)
+3. [Worker Jobs That Read the Catalog](#3-worker-jobs-that-read-the-catalog)
+4. [Where Price Data Lives](#4-where-price-data-lives)
 5. [API Request Lifecycle](#5-api-request-lifecycle)
-5.5. [IBKR Request-Level Logging](#55-ibkr-request-level-logging-debug)
-6. [Bar Data Tiered Query Flow](#6-bar-data-tiered-query-flow)
+6. [Bar Data Query Flow](#6-bar-data-query-flow)
 7. [Auth Flow](#7-auth-flow)
 8. [Dashboard & Widget CRUD Flow *(Phase 2)*](#8-dashboard--widget-crud-flow)
 9. [Indicator Calculation Flow *(Phase 3)*](#9-indicator-calculation-flow)
@@ -32,31 +31,33 @@ and how the major flows are implemented end-to-end. Updated after each implement
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                          IBKR Client Portal                         │
+│              IB Gateway / TWS  (socket API, home laptop)            │
 └───────────────────────────────┬─────────────────────────────────────┘
-                                │  NautilusTrader adapter
+                                │  NautilusTrader IB adapter
                                 ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    apps/workers/  (Python jobs)                     │
+│          apps/trading/data_sync/  (price sync, the only writer)     │
 │                                                                     │
-│  jobs/backfill.py          full historical download, restartable    │
-│  jobs/daily_refresh.py     incremental update after market close    │
-│  jobs/archive_cold_bars.py drain Postgres hot → Parquet cold        │
-│  jobs/fetch_events.py      yfinance → corporate_events table        │
-│                                                                     │
-│  market_data/                                                       │
-│    ibkr_client.py     fetch from IBKR via NautilusTrader            │
-│    parquet_store.py   hive-partitioned Parquet read/write           │
-│    postgres_store.py  hot-tier read/write/delete                    │
-│    duckdb_meta.py     job metadata & slice-progress tracking        │
-│    windowing.py       year/page time-window generators              │
-│    dedup.py           timestamp deduplication                       │
-│    universe_loader.py symbol list from config                       │
-│    logger.py          structured JSONL logging                      │
-└───────────────────┬────────────────────────┬────────────────────────┘
-                    │ writes market data      │ reads yfinance events
-          ┌─────────┴──────────┐             │
-          ▼                    ▼             ▼
+│  cli.py / scheduler.py   backfill + nightly loop (22:00 New York)   │
+│  sync.py                 top-up → history walk → gap repair         │
+│  catalog_store.py        idempotent writes to the Nautilus catalog  │
+│  yahoo_fallback.py       fills days IB lacks (scaled, logged)       │
+│  config: config/nautilus_sync.yaml  (connection + instrument list)  │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │ writes
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  NautilusTrader ParquetDataCatalog   data/nautilus_catalog/         │
+│    data/bar/AAPL.NASDAQ-1-DAY-LAST-EXTERNAL/<start>-<end>.parquet   │
+└───────┬───────────────────────────┬───────────────────────────┬─────┘
+        │ reads                     │ reads                     │ reads
+        ▼                           ▼                           ▼
+  Nautilus backtests        apps/api lib/bar_reader.py   apps/workers/jobs/
+                            (charts, indicators,         precompute_metrics.py
+                             portfolio curves)           fetch_events.py (Yahoo)
+                                                                │ writes
+          ┌─────────────────────────────────────────────────────┘
+          ▼
   ┌───────────────────────────────────────────────────────────────────┐
   │                        PostgreSQL 18                              │
   │                                                                   │
@@ -72,42 +73,25 @@ and how the major flows are implemented end-to-end. Updated after each implement
   │    alerts                 price/event alert definitions           │
   │    annotations            user chart trendlines and notes         │
   │                                                                   │
-  │  market_data schema (time-series hot tier)                        │
-  │    daily_bars             recent N months of OHLCV bars           │
+  │  market_data schema (reference data, no price bars)               │
   │    corporate_events       dividends, splits, earnings dates        │
+  │    rolling_metrics        pre-computed 1Y/2Y/3Y/5Y metrics         │
   └────────────────────────────────────┬──────────────────────────────┘
                                        │
-          ┌────────────────────────────┘
-          ▼
-  ┌────────────────────────────────────────────────────────────────┐
-  │  Parquet files — cold tier (hive partitioned)                  │
-  │  data/parquet/price-data/                                      │
-  │    asset_class=equity/exchange=NASDAQ/frequency=daily/         │
-  │      year=2023/part-20231001T120000-a1b2c3d4.parquet           │
-  └──────────────────────────────┬─────────────────────────────────┘
-                                 │ queried by
-                        ┌────────┴────────┐
-                        │     DuckDB      │
-                        │  (query engine  │
-                        │  + metadata DB) │
-                        └────────┬────────┘
-                                 │
-  ┌──────────────────────────────┘
-  │ reads (tiered hot + cold)
-  ▼
+                                       ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                      apps/api/  (FastAPI)                           │
 │                                                                     │
 │  main.py               router registration, WebSocket endpoint     │
 │  auth/                 JWT, bcrypt, get_current_user dependency    │
 │  db/connection.py      psycopg2 connection (Depends)               │
-│  lib/bar_reader.py     tiered hot+cold OHLCV query and merge       │
+│  lib/bar_reader.py     OHLCV reads from the Nautilus catalog       │
 │  lib/indicators.py     pure Python: SMA/EMA/WMA/BB/RSI/MACD/ATR   │
 │                                                                     │
 │  api/routes/                                                        │
 │    auth.py             register, login                             │
 │    users.py            /me profile + preferences                   │
-│    bars.py             OHLCV candlestick data (tiered)             │
+│    bars.py             OHLCV candlestick data (from the catalog)   │
 │    indicators.py       technical indicator series                  │
 │    events.py           corporate event markers                     │
 │    dashboards.py       dashboard + widget CRUD                     │
@@ -136,128 +120,61 @@ and how the major flows are implemented end-to-end. Updated after each implement
 
 ---
 
-## 2. Data Ingestion Flow — Backfill
+## 2. Price Data Sync (NautilusTrader → catalog)
 
-> **Replaced (2026-12-16).** Sections 2–4 describe the old Client Portal Gateway pipeline. The current sync is described in `docs/data-sync/runbook.md` (runbook), `docs/data-sync/how-it-works.md` (loop) and ADR-012 to ADR-015. Kept for history.
-
-**Entry point:** `apps/workers/jobs/backfill.py::run_backfill()`
-**Config:** `config/market_data.backfill.yaml`
+**Code:** `apps/trading/data_sync/` · **Config:** `config/nautilus_sync.yaml`
+**Full explainer:** `docs/data-sync/how-it-works.md` · **Runbook:** `docs/data-sync/runbook.md` · **ADRs:** 012–015
 
 ```
-run_backfill()
+python -m data_sync.cli backfill        (or the nightly scheduler, 22:00 New York, weekdays)
 │
-├── load_job_config()              reads YAML → JobConfig (Pydantic)
-├── DuckDbMetaStore(duckdb_path)   opens/creates metadata DB
-├── IbkrHistoricalClient           wraps NautilusTrader + rate limiter
-├── ParquetStore(parquet_root)     cold-tier writer
-├── PostgresBarStore               hot-tier writer (if postgres.enabled)
+├── connect to IB Gateway/TWS through NautilusTrader's HistoricInteractiveBrokersClient
 │
-├── _hot_window_cutoff()           cutoff = first of month (now − hot_window_months)
-├── meta.start_job_run()           inserts row into duckdb job_runs
-│
-└── for instrument in universe.instruments:   (priority tickers first)
+└── for instrument in universe  (priority instruments first)
     │
-    ├── ibkr_client.get_head_timestamp()     earliest IBKR date for this instrument
-    │
-    └── for window in yearly_windows_newest_to_oldest(head, now):
-        │   iterates: 2026-window, 2025-window, 2024-window, …
-        │
-        └── _process_year_window()
-            │
-            ├── meta.get_slice_state()        COMPLETE? → skip entire year
-            ├── meta.upsert_slice_progress()  mark IN_PROGRESS
-            │
-            └── for page in paginated_windows_backward(window, page_span=1300d):
-                │
-                ├── ibkr_client.fetch_bars()          IBKR API call → list[dict]
-                ├── deduplicate_bars()                 remove dupes by timestamp
-                ├── _split_hot_cold_frames(hot_cutoff)
-                │     hot_frame  = rows with timestamp >= cutoff
-                │     cold_frame = rows with timestamp <  cutoff
-                │
-                ├── hot_store.upsert_bars(hot_frame)
-                │     INSERT INTO market_data.daily_bars … ON CONFLICT DO UPDATE
-                │
-                ├── parquet_store.write_partition(cold_frame)
-                │     writes data/parquet/price-data/asset_class=…/year=…/part-*.parquet
-                │
-                └── meta.upsert_slice_progress()      save min/max timestamps
-            │
-            └── meta.upsert_slice_progress(status=COMPLETE)
+    ├── 1. top-up: re-request the last 3 stored days + everything newer
+    │        overlap days must match what is stored (mismatches logged, never overwritten)
+    ├── 2. history walk: year by year backwards, down to IB's earliest date
+    │        (reqHeadTimeStamp, stored in sync_state.json)
+    ├── 3. gap check: stored days vs the exchange trading calendar → re-ask IB
+    │        days IB still lacks → Yahoo, scaled to IB's prices, logged in supplemental_bars.csv
+    └── CatalogStore.write_bars(): writes only days not stored yet; consolidates files after the run
 ```
 
-**Rate limiting:** token-bucket inside `IbkrHistoricalClient` with jitter and exponential
-backoff. Targets ~65% of IBKR's 60-requests-per-10-min limit.
-
-**Restartability:** `get_slice_state()` detects COMPLETE slices and skips them. Partial slices
-resume from `earliest_downloaded_ts`.
-
-**Combo sync watermark:** backfill updates `exchange_trading_dates` at
-`(exchange, frequency, asset_class)` level with the latest common parquet-sync
-date (`last_traded_ts`) after processing symbols.
+The sync is the **only writer** of the catalog (Nautilus allows one writer at a time). Everything else
+reads it. There is no on-demand fetch from the API: a new symbol is added to `config/nautilus_sync.yaml`
+and arrives with the next run.
 
 ---
 
-## 3. Data Ingestion Flow — Daily Incremental
+## 3. Worker Jobs That Read the Catalog
 
-**Entry point:** `apps/workers/jobs/daily_refresh.py`
+**Code:** `apps/workers/jobs/` · shared setup in `jobs/common.py`
 
-Same structure as backfill but requests only the gap from the latest stored bar to now.
+Both jobs take the instrument list from `config/nautilus_sync.yaml` (via `data_sync.universe.build_universe`)
+and Postgres settings from the API `Settings`, and log to `data/logs/<job>/<date>.jsonl`.
 
-```
-for instrument in universe:
-    latest_parquet = parquet_store.latest_timestamp(symbol, exchange, frequency)
-    latest_hot     = hot_store.latest_timestamp(symbol, exchange, asset_class, frequency)
-    latest_local   = max(latest_parquet, latest_hot)
-
-    fetch IBKR bars: (latest_local + 1 day) → now
-    split hot/cold on cutoff and write (same as backfill)
-```
-
-Scheduled daily after market close via cron or ARQ.
+| Job | Reads | Writes | Schedule (ARQ cron, UTC) |
+|---|---|---|---|
+| `precompute_metrics.py` | last ~5Y of daily closes per instrument, from the catalog | `market_data.rolling_metrics` | daily 05:00 (after the price sync) |
+| `fetch_events.py` | Yahoo dividends / splits / earnings dates (stocks only) | `market_data.corporate_events` | Saturdays 06:00 |
 
 ---
 
-## 4. Cold Archival Flow
-
-**Entry point:** `apps/workers/jobs/archive_cold_bars.py::run_archive()`
-**Config:** `config/market_data.archive.yaml`
-**Run frequency:** Weekly (or on-demand).
+## 4. Where Price Data Lives
 
 ```
-run_archive()
-│
-├── _hot_cutoff()    same formula as backfill — must match exactly
-│
-├── hot_store.fetch_cold_partition_keys(cutoff)
-│     SELECT asset_class, exchange, frequency,
-│            EXTRACT(YEAR FROM timestamp)::INT, COUNT(*)
-│     FROM market_data.daily_bars WHERE timestamp < cutoff
-│     GROUP BY …
-│     → list of {asset_class, exchange, frequency, year, row_count}
-│
-└── for partition in partitions:
-    │
-    ├── hot_store.read_bars_for_partition()
-    │     SELECT … WHERE asset_class=? AND … AND timestamp < cutoff
-    │
-    ├── parquet_store.write_partition(df)
-    │     → new part-*.parquet file under the correct year directory
-    │     (crash here = rows still in Postgres, safe to re-run)
-    │
-    └── hot_store.delete_bars_for_partition()
-          DELETE … WHERE asset_class=? AND … AND timestamp < cutoff
-          (only runs AFTER successful Parquet write)
+data/nautilus_catalog/
+  data/bar/<BAR TYPE>/<start_ns>-<end_ns>.parquet     one folder per instrument and bar size
+     e.g. AAPL.NASDAQ-1-DAY-LAST-EXTERNAL, BRK-B.NYSE-1-DAY-LAST-EXTERNAL, ^NDX.NASDAQ-1-DAY-LAST-EXTERNAL
+  data/<instrument type>/...                          instrument definitions
+  sync_state.json                                     sync progress per instrument
+  supplemental_bars.csv                               every bar filled from Yahoo
 ```
 
-After each successful partition archive, the job also updates DuckDB metadata:
-- `meta.upsert_parquet_symbol(...)` for every symbol written to Parquet.
-- `meta.upsert_coverage(...)` with archived min/max timestamps per symbol.
-- `meta.upsert_exchange_last_traded_date(...)` for `(exchange, frequency, asset_class)`
-  based on the latest common parquet-sync watermark.
-
-**Safety invariant:** write → delete ordering. Duplicate Parquet rows from a partial run
-are harmless — `BarReader` deduplicates on `(symbol, exchange, asset_class, frequency, timestamp)`.
+- Bars are **unadjusted** IB `TRADES` (`1-DAY-LAST`), regular trading hours.
+- A daily bar has `ts_event` = trading date 00:00 UTC and `ts_init` = end of that day.
+- Git-ignored; back up by copying the folder. Not in Postgres; there is no hot/cold split.
 
 ---
 
@@ -283,7 +200,7 @@ FastAPI matches route → handler function
 │     commit on success / rollback on exception / always close
 │
 ├── get_bar_reader()          ← injected via Depends if route reads market data
-│     BarReader(parquet_root, hot_window_months, pg_*)
+│     BarReader(nautilus_catalog_path, nautilus_sync_config, cache)
 │
 └── route handler executes
     ├── queries via BarReader.read() or conn.cursor().execute()
@@ -297,159 +214,39 @@ no cross-user data leakage is possible (ADR-010).
 
 ---
 
-## 5.5. IBKR Request-Level Logging (DEBUG)
-
-The IBKR client logs every API request and response at DEBUG level (via Python `logging`).
-This is separate from the StructuredLogger used by backfill jobs and enables detailed debugging
-of individual IBKR API calls.
-
-### HTTP Request Logging (ibkr_client.py::_request_json)
-
-```
-DEBUG: IBKR request: method=GET, path=/v1/api/iserver/marketdata/history,
-       params={'conid': '265598', 'period': '1y', 'bar': '1d', 'outsideRth': 'false', 'startTime': '20260101-00:00:00'},
-       payload=None
-```
-
-Every HTTP call includes:
-- HTTP method (GET/POST)
-- Endpoint path
-- Query parameters
-- JSON payload (for POST requests)
-
-### Contract Resolution Logging (_resolve_conid)
-
-**Cache hit:**
-```
-DEBUG: Resolved conid from cache: symbol=AAPL, exchange=NASDAQ, asset_class=equity, conid=265598
-```
-
-**Fresh lookup (exchange match found):**
-```
-DEBUG: Resolving conid: symbol=AAPL, exchange=NASDAQ, asset_class=equity
-DEBUG: Resolved conid (exchange match): symbol=AAPL, exchange=NASDAQ, asset_class=equity, conid=265598
-```
-
-**Fresh lookup (fallback match):**
-```
-DEBUG: Resolving conid: symbol=TEST, exchange=UNKNOWN, asset_class=equity
-DEBUG: Resolved conid (fallback): symbol=TEST, exchange=UNKNOWN, asset_class=equity, conid=123456
-```
-
-### History Fetch Logging (_fetch_history)
-
-**Request:**
-```
-DEBUG: Fetching history: conid=265598, period=1y, bar_size=1 day,
-       use_rth=True, end_utc=2026-04-22T00:00:00+00:00
-```
-
-**Response:**
-```
-DEBUG: History fetch success: conid=265598, period=1y, rows_returned=252
-```
-
-### Head Timestamp Discovery Logging (paginated)
-
-```
-DEBUG: Head timestamp page fetch: symbol=AAPL, exchange=NASDAQ, page=1,
-       cursor=2026-04-22T00:00:00+00:00
-DEBUG: History fetch success: conid=265598, period=5y, rows_returned=1260
-DEBUG: Head timestamp page result: symbol=AAPL, exchange=NASDAQ, page=1,
-       chunk_oldest=2021-04-22T00:00:00+00:00, oldest=2021-04-22T00:00:00+00:00
-DEBUG: Head timestamp page empty: symbol=AAPL, exchange=NASDAQ, page=2
-```
-
-### High-Level Bar Request Logging (IbkrHistoricalClient)
-
-**Request:**
-```
-DEBUG: Fetch bars request: symbol=AAPL, exchange=NASDAQ, asset_class=equity,
-       frequency=daily, bar_size=1 day, what_to_show=TRADES,
-       use_rth=True, start_utc=2024-01-01T00:00:00+00:00,
-       end_utc=2024-12-31T23:59:59+00:00
-```
-
-**Response:**
-```
-DEBUG: Fetch bars response: symbol=AAPL, exchange=NASDAQ, rows_normalized=252
-```
-
-### Market Snapshot Logging (NEW)
-
-**Request:**
-```
-DEBUG: Fetch market snapshot request: instruments=AAPL@NASDAQ, MSFT@NASDAQ, count=2
-```
-
-**Response:**
-```
-DEBUG: Market snapshot fetch success: conids=265598,272093, rows_returned=2
-DEBUG: Fetch market snapshot response: instruments=AAPL@NASDAQ, MSFT@NASDAQ, rows_returned=2
-```
-
-### Enabling Request Logs
-
-To see DEBUG logs:
-
-```bash
-# Via environment variable
-export LOGLEVEL=DEBUG
-python -m jobs.backfill
-
-# Or in Python code
-import logging
-logging.basicConfig(level=logging.DEBUG)
-```
-
-Logs will be printed to stderr. For production, configure your logging handler
-(e.g., log to file, send to Sentry, etc.).
-
----
-
-## 6. Bar Data Tiered Query Flow
+## 6. Bar Data Query Flow
 
 **Route:** `GET /api/v1/bars/{symbol}?exchange=NASDAQ&start=2020-01-01&end=2024-12-31`
 
 ```
 bars.py::get_bars()
 │
-├── parse start/end → start_utc, end_utc (UTC datetimes)
+├── parse start/end → start_utc, end_utc (UTC datetimes; end = 23:59:59 of the end date)
 │
 └── BarReader.read(symbol, exchange, asset_class, frequency, start_utc, end_utc)
     │
-    ├── cutoff = _hot_cutoff(hot_window_months)
-    │           today=2026-04-16, hot_window_months=6 → cutoff=2025-10-01
+    ├── [cache enabled?] RedisBarCache.get(key) → hit: return
     │
-    ├── need_cold = (start_utc is None) or (start_utc < cutoff)
-    ├── need_hot  = pg_enabled and ((end_utc is None) or (end_utc >= cutoff))
+    ├── resolve_bar_type(symbol, exchange, frequency)
+    │     frequency daily → 1-DAY-LAST (1h → 1-HOUR-LAST, 4h → 4-HOUR-LAST)
+    │     looks for a stored folder in data/nautilus_catalog/data/bar/:
+    │       AAPL   + NASDAQ → AAPL.NASDAQ-1-DAY-LAST-EXTERNAL
+    │       BRK.B  + NYSE   → BRK-B.NYSE-1-DAY-LAST-EXTERNAL
+    │       NDX    + NASDAQ → ^NDX.NASDAQ-1-DAY-LAST-EXTERNAL
+    │       INDU   + CME    → ^DJI.CME-...   (local_symbol from config/nautilus_sync.yaml)
+    │     not found → empty DataFrame → route returns 404
     │
-    ├── [if need_cold]
-    │     _read_cold(…, start_utc, cold_end=min(end_utc, cutoff))
-    │       DuckDB: read_parquet('data/parquet/**/*.parquet', hive_partitioning=true)
-    │               WHERE symbol=? AND exchange=? AND timestamp BETWEEN ? AND ?
-    │
-    ├── [if need_hot]
-    │     _read_hot(…, hot_start=max(start_utc, cutoff), end_utc)
-    │       psycopg2: SELECT … FROM market_data.daily_bars WHERE … AND timestamp BETWEEN ? AND ?
-    │
-    ├── pd.concat([cold_df, hot_df])
-    ├── drop_duplicates(subset=[symbol, exchange, asset_class, frequency, timestamp])
-    ├── sort_values("timestamp")
-    └── → merged DataFrame
+    ├── ParquetDataCatalog.bars(bar_types=[...], start − 1 day, end + 1 day)
+    │     (the catalog filters on ts_init = end of day; widen, then filter on ts_event)
+    ├── DataFrame: timestamp (= ts_event, the trading date), open, high, low, close, volume
+    └── RedisBarCache.set(key, df)
 
 route handler: DataFrame rows → list[Bar(t, o, h, l, c)]
 → ChartSeries(symbol, exchange, …, series_type="candlestick", name="AAPL", bars=[…])
 → JSON response
 ```
 
-**Routing table:**
-
-| Request range | cutoff = 2025-10-01 | Stores queried |
-|---|---|---|
-| 2015-01-01 → 2020-12-31 | entirely before cutoff | Parquet / DuckDB only |
-| 2025-11-01 → 2026-04-16 | entirely after cutoff | Postgres only |
-| 2024-01-01 → 2026-04-16 | straddles cutoff | both, merged |
+`BarReader.latest_price()` reads the last 10 calendar days the same way (never cached).
 
 ---
 
@@ -603,7 +400,7 @@ GET /api/v1/indicators/AAPL?exchange=NASDAQ&indicator=SMA&period=50&start=2024-0
 │   fetch_start   = start_utc − lookback_days
 │
 ├── BarReader.read(…, start_utc=fetch_start, end_utc=end_utc)
-│     same tiered hot+cold path as bars endpoint
+│     same catalog read as the bars endpoint
 │     → DataFrame with [timestamp, open, high, low, close, volume]
 │
 ├── df.set_index("timestamp")
@@ -688,7 +485,7 @@ live yfinance calls in the request path (would be too slow at ~1-2s per symbol).
 ```
 python -m jobs.fetch_events  (scheduled weekly or on-demand)
 │
-├── load universe from config (same symbol list as backfill)
+├── load instrument list from config/nautilus_sync.yaml (stocks only; Yahoo tickers via yahoo_ticker())
 │
 └── for instrument in universe:
     │
@@ -1027,9 +824,9 @@ BarReader.read(symbol, exchange, …, start_utc, end_utc)
 ├── [cache enabled?]
 │     cache_key = blake2b_hash(symbol:exchange:asset_class:frequency:start:end)
 │     cached_df = RedisBarCache.get(cache_key)
-│     → cache HIT: return immediately (no Parquet/Postgres I/O)
+│     → cache HIT: return immediately (no catalog read)
 │
-├── cache MISS → tiered read (cold + hot merge, same as before)
+├── cache MISS → catalog read (see §6)
 │
 └── RedisBarCache.set(cache_key, combined_df, end_utc)
       TTL = SHORT_TTL (300s)  if end_utc is None or ≤ 2 days ago
@@ -1062,55 +859,31 @@ async def lifespan(app: FastAPI):
 
 Both are `None` if Redis is unavailable — the API degrades gracefully (no caching, no job enqueueing).
 
-### On-demand IBKR fetch via ARQ (P6-2)
+### No on-demand IBKR fetch
 
-```
-User dashboard requests AAPL data → GET /api/v1/bars/AAPL?exchange=NASDAQ
-│
-├── BarReader.read() → empty (no local data for this symbol)
-│
-├── Client calls POST /api/v1/jobs/fetch-bars
-│     {"symbol": "AAPL", "exchange": "NASDAQ"}
-│
-├── arq_pool.enqueue_job("fetch_bars_task", symbol="AAPL", exchange="NASDAQ")
-│     → job_id stored in Redis
-│
-└── HTTP 202 Accepted {"job_id": "abc123", "status": "queued"}
-
-ARQ worker process (workers container)
-│
-├── picks up fetch_bars_task(ctx, symbol="AAPL", exchange="NASDAQ")
-│     IbkrHistoricalClient.fetch_bars(…)   backfill all history
-│     write hot/cold as normal backfill     Postgres + Parquet
-│
-└── job result stored in Redis (kept 24h)
-      {"status": "complete", "symbol": "AAPL", "rows": 8765}
-
-Client polls GET /api/v1/jobs/{job_id}
-│
-└── get_job_status(pool, job_id)
-      arq.jobs.Job.status() → queued | in_progress | complete | failed
-      arq.jobs.Job.result() → the returned dict (when complete)
-```
+The old `POST /jobs/fetch-bars` + `fetch_bars_task` were removed on 2026-12-17 with the Client Portal
+sync. The Nautilus price sync is the only writer of the catalog; a symbol without data returns 404 from
+`GET /bars/{symbol}` until it is added to `config/nautilus_sync.yaml` and the next sync has run.
+`POST /jobs/precompute-metrics` enqueues a metrics recomputation; `GET /jobs/{job_id}` polls any job.
 
 ### ARQ worker cron schedule
 
 ```
 WorkerSettings.cron_jobs:
-  daily_refresh_task   → runs at 22:00 UTC  (after US market close + buffer)
-  precompute_metrics   → runs at 02:00 UTC  (after daily refresh completes)
+  precompute_metrics_task → daily 05:00 UTC     (after the 22:00 New York price sync)
+  fetch_events_task       → Saturdays 06:00 UTC
 
 Process:  cd apps/workers && python arq_worker.py
-Docker:   workers service CMD ["python", "arq_worker.py"]
+Docker:   workers service CMD ["python", "-m", "arq", "apps.workers.arq_worker.WorkerSettings"]
 ```
 
 ### Pre-aggregated rolling metrics (P6-3)
 
 ```
-Nightly (02:00 UTC): precompute_metrics_task (ARQ cron)
+Nightly (05:00 UTC): precompute_metrics_task (ARQ cron)
 │
 ├── for each instrument in universe:
-│     read last 5Y of closes from BarReader (Parquet + Postgres)
+│     read last 5Y of closes from the Nautilus catalog (BarReader.read_bar_type)
 │     for each window in [252, 504, 756, 1260]:
 │       compute_metrics(closes.iloc[-window:])
 │         → {total_return, cagr, max_drawdown, volatility, sharpe, sortino}
@@ -1300,38 +1073,6 @@ shutdown lifespan:
 
 ---
 
-## 15. Background Job Flow — ARQ *(implemented — see §14)*
-
-### On-demand IBKR fetch
-
-```
-GET /api/v1/bars/RELIANCE?exchange=NSE  →  BarReader.read() returns empty
-│
-├── await arq_pool.enqueue_job("fetch_bars_task", symbol="RELIANCE", …)
-└── HTTP 202 Accepted {"job_id": "…", "status": "queued"}
-
-ARQ worker process
-│
-└── fetch_bars_task(ctx, symbol, exchange, …)
-      ibkr_client.fetch_bars(…)  →  split hot/cold  →  write
-      redis.publish("job_done:{job_id}", {"status":"complete"})
-      → WebSocket notifies browser → frontend re-fetches
-```
-
-### Nightly precompute
-
-```
-ARQ cron: precompute_rolling_metrics  (02:00 UTC nightly)
-│
-└── for (symbol, exchange) in universe:
-      bars = BarReader.read(…, last_1Y)
-      compute CAGR, Sharpe, volatility, max_drawdown
-      store in Redis or market_data.rolling_metrics table
-      → next API call reads from cache in <10ms
-```
-
----
-
 ## 16. Postgres Schema Reference
 
 ### public schema — application tables
@@ -1391,15 +1132,9 @@ annotations                                        ← added Phase 2
   data_json JSONB | created_at | updated_at
 ```
 
-### market_data schema — time-series tables
+### market_data schema — reference tables (price bars live in the Nautilus catalog)
 
 ```
-daily_bars                                         (hot tier)
-  symbol, exchange, asset_class, frequency, timestamp → PK composite
-  open, high, low, close, volume DOUBLE
-  ingested_at | updated_at
-  INDEX: (symbol, exchange, asset_class, frequency, timestamp DESC)
-
 corporate_events                                   ← added Phase 3
   id BIGSERIAL PK | symbol TEXT | exchange TEXT | asset_class TEXT
   event_type TEXT (dividend|split|earnings)
@@ -1413,30 +1148,29 @@ corporate_events                                   ← added Phase 3
 
 ## 17. Module Reference
 
-### `apps/workers/market_data/`
+### `apps/trading/data_sync/`  (price sync — see `docs/data-sync/how-it-works.md`)
 
 | Module | What it does |
 |---|---|
-| `config.py` | Pydantic config models: `JobConfig`, `PostgresConfig`, `IbkrConfig`, etc. |
-| `ibkr_client.py` | NautilusTrader wrapper; `fetch_bars()`, `get_head_timestamp()`, `fetch_market_snapshot()`; rate limiter; DEBUG-level request logging for all IBKR API calls |
-| `parquet_store.py` | `write_partition()` hive-partitioned writes; `read_bars()` DuckDB reads |
-| `postgres_store.py` | `upsert_bars()`, `read_bars_for_partition()`, `delete_bars_for_partition()`, `fetch_cold_partition_keys()`, `latest_timestamp()` |
-| `duckdb_meta.py` | Job runs, slice progress, coverage, split-check metadata |
-| `windowing.py` | `yearly_windows_newest_to_oldest()`, `paginated_windows_backward()` |
-| `dedup.py` | `deduplicate_bars()` — removes timestamp duplicates within a page |
-| `universe_loader.py` | Reads exchange/symbol lists from config; returns priority-ordered instruments |
-| `logger.py` | `StructuredLogger` — one JSON line per event, flushed after every write (job-level events) |
+| `cli.py` | `check-connection`, `backfill`, `daily`, `status`, `gaps`, `calendar`, `consolidate` |
+| `scheduler.py` | Nightly run on Nautilus's `LiveClock` (22:00 New York, weekdays) |
+| `sync.py` | The loop: top-up with overlap check → history walk → gap repair |
+| `catalog_store.py` | `CatalogStore` — idempotent writes over `ParquetDataCatalog`, hole filling, consolidation |
+| `universe.py` | Instrument list → IB contracts, Nautilus instrument ids and bar types |
+| `config.py` | Pydantic model of `config/nautilus_sync.yaml` |
+| `head_timestamp.py` | IB's earliest available date per instrument |
+| `trading_calendar.py` | NYSE/NASDAQ trading days (exchange_calendars) |
+| `yahoo_fallback.py` | Yahoo bars for days IB lacks, scaled to IB prices; `yahoo_ticker()` |
+| `ib_errors.py`, `state.py`, `jsonl_logger.py` | IB error classification, `sync_state.json`, JSONL logs |
 
 ### `apps/workers/jobs/`
 
 | Module | What it does |
 |---|---|
-| `backfill.py` | Full historical backfill; year-by-year, page-by-page; restartable |
-| `daily_refresh.py` | Incremental update: latest stored timestamp → now |
-| `archive_cold_bars.py` | Drains aged Postgres rows into Parquet; write-then-delete ordering; updates DuckDB parquet/coverage metadata |
-| `fetch_events.py` | yfinance → `market_data.corporate_events`; dividends, splits, earnings |
-| `precompute_metrics.py` | Nightly rolling metrics (1Y/2Y/3Y/5Y) → `market_data.rolling_metrics` |
-| `arq_worker.py` | ARQ worker entry point; `fetch_bars_task`, `precompute_metrics_task`, `daily_refresh_task`; cron schedule |
+| `common.py` | Shared setup: instrument list from `config/nautilus_sync.yaml`, `BarReader`, Postgres connection, JSONL logger |
+| `fetch_events.py` | yfinance → `market_data.corporate_events`; dividends, splits, earnings (stocks only) |
+| `precompute_metrics.py` | Rolling metrics (1Y/2Y/3Y/5Y) from catalog closes → `market_data.rolling_metrics` |
+| `../arq_worker.py` | ARQ worker entry point; `precompute_metrics_task`, `fetch_events_task`; cron schedule |
 
 ### `apps/api/app/`
 
@@ -1448,7 +1182,7 @@ corporate_events                                   ← added Phase 3
 | `auth/password.py` | `hash_password()`, `verify_password()` — passlib bcrypt |
 | `auth/jwt.py` | `create_access_token()`, `decode_access_token()` — python-jose HS256 |
 | `auth/dependencies.py` | `get_current_user` — Bearer JWT → `CurrentUser(id, email)` |
-| `lib/bar_reader.py` | `BarReader.read()` — tiered cold + hot dispatch, merge, dedup; `latest_price()` — last close for a symbol |
+| `lib/bar_reader.py` | `BarReader.read()` — symbol/exchange → Nautilus bar type → catalog read; `read_bar_type()`; `latest_price()` — last close for a symbol |
 | `lib/indicators.py` | Pure functions: `sma`, `ema`, `wma`, `bollinger_bands`, `rsi`, `macd`, `atr` |
 | `lib/metrics.py` | Pure functions: `cagr`, `total_return`, `max_drawdown`, `volatility`, `sharpe`, `sortino`, `equity_curve`, `build_portfolio_curve`, `compute_metrics` |
 | `lib/cache.py` | `RedisBarCache` — Parquet-serialised DataFrame cache; `make_redis_client()`; TTL logic (5 min live / 1 h historical) |
@@ -1462,7 +1196,7 @@ corporate_events                                   ← added Phase 3
 | `api/schemas/strategies.py` | `StrategyResponse`, `BacktestRunResponse`, `BacktestRunDetailResponse`, `BacktestSummary`, `SubmitBacktestResultsRequest` |
 | `api/routes/auth.py` | `POST /auth/register`, `POST /auth/login` |
 | `api/routes/users.py` | `GET /users/me`, `PATCH /users/me` |
-| `api/routes/bars.py` | `GET /bars/{symbol}` — tiered OHLCV read → `ChartSeries` |
+| `api/routes/bars.py` | `GET /bars/{symbol}` — OHLCV from the Nautilus catalog → `ChartSeries` |
 | `api/routes/indicators.py` | `GET /indicators/{symbol}?indicator=SMA&period=20` → `list[ChartSeries]` |
 | `api/routes/events.py` | `GET /events/{symbol}?types=dividend,split,earnings` → `list[EventMarker]` |
 | `api/routes/dashboards.py` | Full CRUD for dashboards and widgets |
@@ -1472,7 +1206,7 @@ corporate_events                                   ← added Phase 3
 | `api/routes/strategies.py` | Strategy config CRUD (`GET/POST/PATCH/DELETE /strategies`) |
 | `api/routes/backtests.py` | Backtest run CRUD; `PATCH /{id}/results`; `GET /{id}/curve`; `GET /compare` |
 | `api/routes/strategy_control.py` | `POST /strategies/start|stop` — live trading engine controls (placeholder) |
-| `api/routes/jobs.py` | `POST /jobs/fetch-bars` (enqueue); `GET /jobs/{id}` (poll status) |
+| `api/routes/jobs.py` | `POST /jobs/precompute-metrics` (enqueue); `GET /jobs/{id}` (poll status) |
 | `api/routes/market_metrics.py` | `GET /market-data/metrics/{symbol}` — pre-aggregated rolling metrics |
 | `api/routes/alerts.py` | `GET/POST/PATCH/DELETE /alerts` — alert condition CRUD |
 | `api/schemas/alerts.py` | `AlertResponse`, `CreateAlertRequest`, `UpdateAlertRequest` |
@@ -1486,7 +1220,7 @@ corporate_events                                   ← added Phase 3
 | File | What it migrates |
 |---|---|
 | `001_init.sql` | Skeleton: `users`, `dashboard_layouts`, `strategy_configs`, `alerts` |
-| `002_market_data_hot_bars.sql` | `market_data` schema + `daily_bars` hot-tier table |
+| `002_market_data_schema.sql` | `market_data` schema (reference tables; no price bars) |
 | `003_app_schema.sql` | Extends 001 + adds `broker_accounts`, `portfolios`, `widget_configs`, `backtest_runs` |
 | `004_positions_annotations.sql` | Adds `positions`, `annotations` |
 | `005_corporate_events.sql` | Adds `market_data.corporate_events` |
@@ -1498,7 +1232,7 @@ corporate_events                                   ← added Phase 3
 |---|---|
 | `architecture.md` | Tech stack, component map, API route table, data flow diagram |
 | `code-flow.md` | This document — end-to-end flows and module reference |
-| `backfill-design.md` | Detailed backfill spec (requirements + design decisions) |
+| `data-sync/how-it-works.md`, `data-sync/runbook.md` | The price sync: how the loop works, how to run it |
 | `dashboard-requirements.md` | Full product requirements for the dashboard |
 | `requirements-current-state.md` | Implementation status snapshot |
-| `adr/` | ADR-001 through ADR-010 — architecture decision records |
+| `adr/` | ADR-001 through ADR-015 — architecture decision records |

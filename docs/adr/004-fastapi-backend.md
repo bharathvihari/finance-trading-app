@@ -7,7 +7,7 @@ Accepted
 The backend API needs to serve:
 - REST endpoints for OHLCV data, portfolio analytics, auth, dashboard config.
 - WebSocket streams for live price and PnL updates.
-- Blocking I/O paths (psycopg2 for Postgres, DuckDB for Parquet) alongside async paths.
+- Blocking I/O paths (psycopg2 for Postgres, the Nautilus catalog for bars) alongside async paths.
 - Auto-generated OpenAPI docs (useful for frontend development).
 
 Alternatives considered: Django REST Framework, Flask, Litestar.
@@ -17,7 +17,7 @@ Use **FastAPI** with **uvicorn** as the ASGI server.
 
 Key reasons:
 - Native async support with clean `async def` / `def` route distinction.
-- FastAPI runs synchronous route handlers (psycopg2, DuckDB) in a thread pool automatically —
+- FastAPI runs synchronous route handlers (psycopg2, Nautilus catalog reads) in a thread pool automatically —
   no manual `asyncio.to_thread()` needed.
 - `Depends()` system makes auth, DB connections, and BarReader injectable and testable.
 - Pydantic v2 response models give us the `ChartSeries` contract for free with validation.

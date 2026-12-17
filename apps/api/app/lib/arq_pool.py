@@ -7,7 +7,7 @@ get_arq_pool() dependency.
 
 Enqueue a job from any route:
     pool = await get_arq_pool(request)
-    job = await pool.enqueue_job("fetch_bars_task", symbol="AAPL", exchange="NASDAQ")
+    job = await pool.enqueue_job("precompute_metrics_task")
     return {"job_id": job.job_id, "status": "queued"}
 """
 from __future__ import annotations

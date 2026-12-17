@@ -71,7 +71,7 @@ See [`docs/deployment.md`](docs/deployment.md) for:
 ### Completed (Phases 1–7)
 
 - ✅ **Phase 1** — User authentication (JWT + Postgres)
-- ✅ **Phase 2** — Market data API (tiered hot+cold storage)
+- ✅ **Phase 2** — Market data API (now reads the NautilusTrader catalog filled by `apps/trading/data_sync`)
 - ✅ **Phase 3** — Cold data archival (Postgres → Parquet periodic job)
 - ✅ **Phase 4** — Backtesting engine (equity curves, drawdown, trades)
 - ✅ **Phase 5** — Monitoring widgets (dashboard layout + widget CRUD)

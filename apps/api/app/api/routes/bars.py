@@ -17,16 +17,8 @@ router = APIRouter(prefix="/bars", tags=["bars"])
 
 def _reader_from_settings(s: Settings, cache=None) -> BarReader:
     return BarReader(
-        parquet_root=s.parquet_root,
-        hot_window_months=s.hot_window_months,
-        postgres_enabled=s.postgres_enabled,
-        postgres_host=s.postgres_host,
-        postgres_port=s.postgres_port,
-        postgres_db=s.postgres_db,
-        postgres_user=s.postgres_user,
-        postgres_password=s.postgres_password,
-        postgres_schema=s.postgres_schema,
-        postgres_bars_table=s.postgres_bars_table,
+        catalog_path=s.nautilus_catalog_path,
+        sync_config_path=s.nautilus_sync_config,
         cache=cache,
     )
 
@@ -50,8 +42,9 @@ def get_bars(
     """
     Return OHLCV bars for one instrument over the requested date range.
 
-    Data is served from the hot tier (Postgres, recent months) and/or the
-    cold tier (Parquet, historical) and merged transparently.
+    Data is read from the NautilusTrader data catalog kept up to date by
+    apps/trading/data_sync. A symbol that is not synced yet returns 404: add it
+    to config/nautilus_sync.yaml and the next sync run downloads its history.
     """
     start_utc: datetime | None = (
         datetime(start.year, start.month, start.day, tzinfo=timezone.utc) if start else None

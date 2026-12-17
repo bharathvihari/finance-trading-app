@@ -2,7 +2,7 @@
 
 ## Status
 Superseded for price bars by ADR-013 (2026-12-16): daily bars now live in the NautilusTrader catalog.
-The rest of this record is kept as history.
+The rest of this record is kept as history; the code was removed on 2026-12-17.
 
 ## Context
 Daily bar data for the configured universe of instruments (equities + indices, multiple exchanges)

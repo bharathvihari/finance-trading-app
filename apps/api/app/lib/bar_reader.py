@@ -1,202 +1,162 @@
 """
-Tiered bar data reader — queries the hot (Postgres) and cold (Parquet/DuckDB)
-stores and merges results transparently, with optional Redis caching.
+Bar data reader for the API and workers.
 
-Tier boundary
--------------
-hot_cutoff = first day of the month that is `hot_window_months` before today
-    - bars with timestamp >= hot_cutoff  →  Postgres  (hot tier)
-    - bars with timestamp <  hot_cutoff  →  Parquet   (cold tier)
+Reads price bars from the NautilusTrader data catalog (data/nautilus_catalog),
+the only price store. The catalog is written by apps/trading/data_sync (see
+docs/data-sync/how-it-works.md and ADR-013); this module only reads it.
+
+Lookup
+------
+The API addresses an instrument by (symbol, exchange, frequency), e.g.
+("AAPL", "NASDAQ", "daily"). The catalog names each series by its Nautilus
+bar type, e.g. "AAPL.NASDAQ-1-DAY-LAST-EXTERNAL". `resolve_bar_type` maps one
+to the other by looking at the bar types actually stored:
+    - share classes: "BRK.B" -> "BRK-B.NYSE-..."
+    - indices are stored with a caret: "NDX" -> "^NDX.NASDAQ-..."
+    - indices whose IB name differs (config `local_symbol`, e.g. INDU -> DJI)
+      are looked up in config/nautilus_sync.yaml.
+
+Timestamps
+----------
+The IB adapter stores a daily bar with ts_event = session date 00:00 UTC and
+ts_init = the end of that day. The `timestamp` column returned here is ts_event,
+so a daily bar's timestamp is its trading date.
 
 Cache layer
 -----------
-If a RedisBarCache is injected, read() checks the cache first and populates
-it on miss. Cache is entirely optional — if Redis is down, reads fall through
-transparently to the storage tiers. latest_price() is never cached because
-it is intentionally short-ranged and always needs fresh data.
+If a RedisBarCache is injected, read() checks the cache first and populates it
+on a miss. latest_price() is never cached.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-_DEDUP_KEY = ["symbol", "exchange", "asset_class", "frequency", "timestamp"]
+COLUMNS = ["symbol", "exchange", "asset_class", "frequency",
+           "timestamp", "open", "high", "low", "close", "volume"]
+
+# API frequency name -> Nautilus bar specification (LAST = IB TRADES, unadjusted)
+FREQUENCY_TO_BAR_SPEC = {
+    "daily": "1-DAY-LAST",
+    "1d": "1-DAY-LAST",
+    "4h": "4-HOUR-LAST",
+    "1h": "1-HOUR-LAST",
+}
 
 
-def _hot_cutoff(hot_window_months: int) -> datetime:
-    """Return the UTC month-boundary that separates hot from cold data."""
-    now = datetime.now(timezone.utc)
-    month = now.month - hot_window_months
-    year = now.year
-    while month <= 0:
-        month += 12
-        year -= 1
-    return datetime(year, month, 1, tzinfo=timezone.utc)
+@lru_cache(maxsize=4)
+def _catalog(path: str):
+    from nautilus_trader.persistence.catalog import ParquetDataCatalog
+    return ParquetDataCatalog(path)
+
+
+@lru_cache(maxsize=4)
+def _index_aliases(sync_config_path: str) -> dict[tuple[str, str], str]:
+    """(SYMBOL, EXCHANGE) -> IB local symbol, for indices configured with one."""
+    try:
+        import yaml
+        with open(sync_config_path, encoding="utf-8") as handle:
+            raw = yaml.safe_load(handle) or {}
+    except (OSError, ImportError) as exc:
+        logger.debug("sync config not readable (%s); no index aliases", exc)
+        return {}
+    aliases: dict[tuple[str, str], str] = {}
+    for entry in (raw.get("universe") or {}).get("indices") or []:
+        local = str(entry.get("local_symbol") or "").strip().upper()
+        if local:
+            aliases[(str(entry["symbol"]).strip().upper(), str(entry["exchange"]).strip().upper())] = local
+    return aliases
+
+
+def _empty() -> pd.DataFrame:
+    return pd.DataFrame(columns=COLUMNS)
 
 
 class BarReader:
-    """
-    Self-contained reader for bar data that abstracts the two-tier storage.
+    """Reads bars from the Nautilus catalog. Holds no FastAPI dependencies."""
 
-    Parameters match the API Settings model; the reader holds no FastAPI
-    dependencies so it can be unit-tested in isolation.
-    """
-
-    def __init__(
-        self,
-        parquet_root: str,
-        hot_window_months: int,
-        postgres_enabled: bool = False,
-        postgres_host: str = "127.0.0.1",
-        postgres_port: int = 5432,
-        postgres_db: str = "trading_app",
-        postgres_user: str = "trading_user",
-        postgres_password: str = "trading_pass",
-        postgres_schema: str = "market_data",
-        postgres_bars_table: str = "daily_bars",
-        cache=None,          # Optional[RedisBarCache]
-    ) -> None:
-        self._parquet_root = Path(parquet_root)
-        self._hot_window_months = hot_window_months
-        self._pg_enabled = postgres_enabled
-        self._pg_host = postgres_host
-        self._pg_port = postgres_port
-        self._pg_db = postgres_db
-        self._pg_user = postgres_user
-        self._pg_password = postgres_password
-        self._pg_schema = postgres_schema
-        self._pg_table = postgres_bars_table
+    def __init__(self, catalog_path: str, sync_config_path: str | None = None, cache=None) -> None:
+        self._catalog_path = str(catalog_path)
+        self._sync_config_path = sync_config_path
         self._cache = cache   # RedisBarCache | None
 
     # ------------------------------------------------------------------
-    # Cold path — Parquet via DuckDB
+    # Lookup
     # ------------------------------------------------------------------
 
-    def _read_cold(
+    def stored_bar_types(self) -> list[str]:
+        directory = Path(self._catalog_path) / "data" / "bar"
+        if not directory.is_dir():
+            return []
+        return sorted(p.name for p in directory.iterdir() if p.is_dir())
+
+    def resolve_bar_type(self, symbol: str, exchange: str, frequency: str = "daily") -> str | None:
+        spec = FREQUENCY_TO_BAR_SPEC.get(frequency.lower())
+        if spec is None:
+            return None
+        base = symbol.strip().upper().replace(".", "-").replace(" ", "-")
+        venue = exchange.strip().upper()
+        names = [base, f"^{base}"]
+        if self._sync_config_path:
+            local = _index_aliases(self._sync_config_path).get((symbol.strip().upper(), venue))
+            if local:
+                names.append(f"^{local}")
+        stored = set(self.stored_bar_types())
+        for name in names:
+            candidate = f"{name}.{venue}-{spec}-EXTERNAL"
+            if candidate in stored:
+                return candidate
+        return None
+
+    # ------------------------------------------------------------------
+    # Reading
+    # ------------------------------------------------------------------
+
+    def read_bar_type(
         self,
-        symbol: str,
-        exchange: str,
-        asset_class: str,
-        frequency: str,
-        start_utc: datetime | None,
-        end_utc: datetime | None,
+        bar_type: str,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
     ) -> pd.DataFrame:
+        """timestamp/open/high/low/close/volume for one stored bar type, oldest first."""
+        # The catalog filters on ts_init (end of the bar's day), so widen the query
+        # by a day on each side and filter on ts_event afterwards.
+        query_start = pd.Timestamp(start_utc) - pd.Timedelta(days=1) if start_utc else None
+        query_end = pd.Timestamp(end_utc) + pd.Timedelta(days=1) if end_utc else None
         try:
-            import duckdb
-        except ModuleNotFoundError:
-            logger.warning("duckdb not installed; cold read skipped")
-            return pd.DataFrame()
-
-        if not list(self._parquet_root.rglob("*.parquet")):
-            return pd.DataFrame()
-
-        pattern = str(self._parquet_root / "**" / "*.parquet").replace("\\", "/")
-
-        where = ["symbol = ?", "exchange = ?", "asset_class = ?", "frequency = ?"]
-        params: list[object] = [symbol, exchange, asset_class, frequency]
-
-        if start_utc is not None:
-            where.append("timestamp >= ?")
-            params.append(start_utc)
-        if end_utc is not None:
-            where.append("timestamp <= ?")
-            params.append(end_utc)
-
-        query = f"""
-            SELECT symbol, exchange, asset_class, frequency,
-                   timestamp, open, high, low, close, volume
-            FROM read_parquet(?, hive_partitioning=true)
-            WHERE {' AND '.join(where)}
-            ORDER BY timestamp ASC;
-        """
-
-        conn = duckdb.connect(":memory:")
-        try:
-            df = conn.execute(query, [pattern, *params]).df()
-        finally:
-            conn.close()
-
-        if not df.empty:
-            df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-        return df
-
-    # ------------------------------------------------------------------
-    # Hot path — Postgres
-    # ------------------------------------------------------------------
-
-    def _read_hot(
-        self,
-        symbol: str,
-        exchange: str,
-        asset_class: str,
-        frequency: str,
-        start_utc: datetime | None,
-        end_utc: datetime | None,
-    ) -> pd.DataFrame:
-        if not self._pg_enabled:
-            return pd.DataFrame()
-
-        try:
-            import psycopg2
-        except ModuleNotFoundError:
-            logger.warning("psycopg2 not installed; hot read skipped")
-            return pd.DataFrame()
-
-        qualified = f'"{self._pg_schema}"."{self._pg_table}"'
-
-        where = [
-            "symbol = %s",
-            "exchange = %s",
-            "asset_class = %s",
-            "frequency = %s",
-        ]
-        params: list[object] = [symbol, exchange, asset_class, frequency]
-
-        if start_utc is not None:
-            where.append("timestamp >= %s")
-            params.append(start_utc)
-        if end_utc is not None:
-            where.append("timestamp <= %s")
-            params.append(end_utc)
-
-        query = f"""
-            SELECT symbol, exchange, asset_class, frequency,
-                   timestamp, open, high, low, close, volume
-            FROM {qualified}
-            WHERE {' AND '.join(where)}
-            ORDER BY timestamp ASC;
-        """
-
-        try:
-            conn = psycopg2.connect(
-                host=self._pg_host,
-                port=self._pg_port,
-                dbname=self._pg_db,
-                user=self._pg_user,
-                password=self._pg_password,
+            bars = _catalog(self._catalog_path).bars(
+                bar_types=[bar_type], start=query_start, end=query_end
             )
-        except Exception as exc:
-            logger.warning("Postgres connection failed, hot read skipped: %s", exc)
-            return pd.DataFrame()
+        except Exception as exc:   # missing/corrupt files must not take the API down
+            logger.warning("catalog read failed for %s: %s", bar_type, exc)
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
-        try:
-            df = pd.read_sql_query(query, conn, params=params)
-        finally:
-            conn.close()
-
-        if not df.empty:
-            df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-        return df
-
-    # ------------------------------------------------------------------
-    # Public interface — tiered dispatch with cache
-    # ------------------------------------------------------------------
+        frame = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime([bar.ts_event for bar in bars], utc=True),
+                "open": [bar.open.as_double() for bar in bars],
+                "high": [bar.high.as_double() for bar in bars],
+                "low": [bar.low.as_double() for bar in bars],
+                "close": [bar.close.as_double() for bar in bars],
+                "volume": [bar.volume.as_double() for bar in bars],
+            }
+        )
+        if start_utc is not None:
+            frame = frame[frame["timestamp"] >= pd.Timestamp(start_utc)]
+        if end_utc is not None:
+            frame = frame[frame["timestamp"] <= pd.Timestamp(end_utc)]
+        return (
+            frame.drop_duplicates(subset=["timestamp"], keep="last")
+            .sort_values("timestamp")
+            .reset_index(drop=True)
+        )
 
     def read(
         self,
@@ -208,18 +168,10 @@ class BarReader:
         end_utc: datetime | None = None,
     ) -> pd.DataFrame:
         """
-        Return a merged, deduplicated, time-ordered DataFrame for the given
-        instrument and optional date range.
-
-        Cache hit  → return immediately (no storage I/O).
-        Cache miss → query tiers, store result in cache before returning.
-
-        Routing logic (after cache miss):
-            end   <= cutoff                 →  cold only
-            start >= cutoff                 →  hot only
-            start < cutoff <= end (or open) →  cold + hot merged
+        Bars for one instrument and optional date range, oldest first, with columns
+        symbol, exchange, asset_class, frequency, timestamp, open, high, low, close, volume.
+        Empty DataFrame if the instrument is not in the catalog.
         """
-        # --- Cache check ---
         cache_key: str | None = None
         if self._cache is not None:
             from app.lib.cache import RedisBarCache
@@ -231,38 +183,22 @@ class BarReader:
                 logger.debug("cache hit: %s", cache_key)
                 return cached
 
-        # --- Tiered read ---
-        cutoff = _hot_cutoff(self._hot_window_months)
+        bar_type = self.resolve_bar_type(symbol, exchange, frequency)
+        if bar_type is None:
+            return _empty()
 
-        need_cold = start_utc is None or start_utc < cutoff
-        need_hot = self._pg_enabled and (end_utc is None or end_utc >= cutoff)
+        frame = self.read_bar_type(bar_type, start_utc, end_utc)
+        if frame.empty:
+            return _empty()
+        frame.insert(0, "frequency", frequency)
+        frame.insert(0, "asset_class", asset_class)
+        frame.insert(0, "exchange", exchange)
+        frame.insert(0, "symbol", symbol)
+        frame = frame[COLUMNS]
 
-        frames: list[pd.DataFrame] = []
-
-        if need_cold:
-            cold_end = min(end_utc, cutoff) if end_utc is not None else cutoff
-            df = self._read_cold(symbol, exchange, asset_class, frequency, start_utc, cold_end)
-            if not df.empty:
-                frames.append(df)
-
-        if need_hot:
-            hot_start = max(start_utc, cutoff) if start_utc is not None else cutoff
-            df = self._read_hot(symbol, exchange, asset_class, frequency, hot_start, end_utc)
-            if not df.empty:
-                frames.append(df)
-
-        if not frames:
-            return pd.DataFrame()
-
-        combined = pd.concat(frames, ignore_index=True)
-        combined = combined.drop_duplicates(subset=_DEDUP_KEY, keep="last")
-        combined = combined.sort_values("timestamp").reset_index(drop=True)
-
-        # --- Populate cache ---
-        if self._cache is not None and cache_key and not combined.empty:
-            self._cache.set(cache_key, combined, end_utc)
-
-        return combined
+        if self._cache is not None and cache_key:
+            self._cache.set(cache_key, frame, end_utc)
+        return frame
 
     def latest_price(
         self,
@@ -271,31 +207,12 @@ class BarReader:
         asset_class: str,
         frequency: str = "daily",
     ) -> float | None:
-        """Return the most recent close price for an instrument.
-
-        Fetches only the last 10 calendar days to minimise I/O — enough to
-        span weekends and public holidays. Not cached: always needs fresh data.
-        """
-        start = datetime.now(timezone.utc) - timedelta(days=10)
-        # Bypass cache: call internal methods directly
-        cutoff = _hot_cutoff(self._hot_window_months)
-        frames: list[pd.DataFrame] = []
-
-        cold_end = min(datetime.now(timezone.utc), cutoff)
-        if start < cutoff:
-            df = self._read_cold(symbol, exchange, asset_class, frequency, start, cold_end)
-            if not df.empty:
-                frames.append(df)
-
-        if self._pg_enabled:
-            hot_start = max(start, cutoff)
-            df = self._read_hot(symbol, exchange, asset_class, frequency,
-                                hot_start, None)
-            if not df.empty:
-                frames.append(df)
-
-        if not frames:
+        """Most recent close. Reads only the last 10 calendar days; never cached."""
+        bar_type = self.resolve_bar_type(symbol, exchange, frequency)
+        if bar_type is None:
             return None
-
-        combined = pd.concat(frames, ignore_index=True).sort_values("timestamp")
-        return float(combined["close"].iloc[-1])
+        start = datetime.now(timezone.utc) - timedelta(days=10)
+        frame = self.read_bar_type(bar_type, start, None)
+        if frame.empty:
+            return None
+        return float(frame["close"].iloc[-1])

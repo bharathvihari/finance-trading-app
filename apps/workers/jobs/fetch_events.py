@@ -2,39 +2,26 @@
 Fetch corporate events (dividends, splits, earnings dates) from yfinance
 and upsert them into market_data.corporate_events.
 
-Run after backfill and periodically (e.g. weekly) to keep events current.
+Covers the stocks in config/nautilus_sync.yaml (indices have no corporate
+events and are skipped). Run periodically (e.g. weekly) to keep events current.
 
-Usage:
-    python -m jobs.fetch_events                     # all symbols in config
+Usage (from apps/workers):
+    python -m jobs.fetch_events                     # every stock in the sync config
     python -m jobs.fetch_events --symbols AAPL MSFT # specific symbols
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-from pathlib import Path
 
-import psycopg2
 import yfinance as yf
 from psycopg2.extras import execute_values
 
-from market_data.config import load_job_config
-from market_data.logger import StructuredLogger
-from market_data.universe_loader import load_universe
+from jobs.common import connect_postgres, filter_symbols, job_logger, load_sync
 
-
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
-
-
-def _connect(pg_cfg):
-    return psycopg2.connect(
-        host=pg_cfg.host,
-        port=pg_cfg.port,
-        dbname=pg_cfg.database,
-        user=pg_cfg.user,
-        password=pg_cfg.password,
-    )
+from app.core.config import settings
+from data_sync.jsonl_logger import JsonlLogger
+from data_sync.yahoo_fallback import yahoo_ticker
 
 
 def _upsert_events(conn, rows: list[tuple]) -> int:
@@ -66,11 +53,12 @@ def fetch_events_for_symbol(
     symbol: str,
     exchange: str,
     asset_class: str,
-    logger: StructuredLogger,
+    logger: JsonlLogger,
+    yf_symbol: str | None = None,
 ) -> list[tuple]:
     rows: list[tuple] = []
     now = datetime.now(timezone.utc)
-    yf_symbol = symbol  # Yahoo Finance uses same format for most US equities
+    yf_symbol = yf_symbol or symbol
 
     try:
         ticker = yf.Ticker(yf_symbol)
@@ -114,33 +102,30 @@ def fetch_events_for_symbol(
 
 
 def run_fetch_events(symbols_filter: list[str] | None = None) -> None:
-    root = _repo_root()
-    cfg = load_job_config(root / "config" / "market_data.backfill.yaml")
-    pg_cfg = cfg.postgres
-
-    if not pg_cfg.enabled:
-        print("Postgres not enabled — nothing to do.")
+    if not settings.postgres_enabled:
+        print("Postgres not enabled (POSTGRES_ENABLED) - nothing to do.")
         return
 
-    universe = load_universe(cfg)
-    logger = StructuredLogger(job_name="fetch_events", log_dir=root / "data" / "logs")
-    logger.set_run_id(f"events-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}")
-    conn = _connect(pg_cfg)
+    cfg, universe = load_sync()
+    logger = job_logger("fetch_events", cfg)
+    logger.run_id = f"events-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}"
+    conn = connect_postgres()
 
     total = 0
     try:
-        for instrument in universe.instruments:
-            if symbols_filter and instrument.symbol not in symbols_filter:
+        for item in filter_symbols(universe, symbols_filter):
+            if item.asset_class != "equity":
                 continue
             rows = fetch_events_for_symbol(
-                symbol=instrument.symbol,
-                exchange=instrument.exchange,
-                asset_class=instrument.asset_class,
+                symbol=item.symbol,
+                exchange=item.exchange,
+                asset_class=item.asset_class,
                 logger=logger,
+                yf_symbol=yahoo_ticker(item),
             )
             total += _upsert_events(conn, rows)
 
-        print(f"fetch_events complete — {total} event rows upserted.")
+        print(f"fetch_events complete: {total} event rows upserted.")
         logger.log("job_end", total_rows=total)
     finally:
         conn.close()

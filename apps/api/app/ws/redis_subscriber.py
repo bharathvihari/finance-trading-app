@@ -27,7 +27,7 @@ Redis price tick payload (published by trading engine or refresh jobs):
   "frequency": "daily"
 }
 
-Publisher utility (used by daily_refresh, on-demand fetch, trading engine):
+Publisher utility (for the trading engine or any live price source):
   import redis
   r = redis.Redis(host=..., port=...)
   r.publish("prices:AAPL:NASDAQ", json.dumps(tick_dict))

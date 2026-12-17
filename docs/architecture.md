@@ -20,45 +20,28 @@
 
 ## 1) Data Ingestion & Storage
 
-> **Current data path (2026-12-16, ADR-012 to ADR-015):** daily bars are synced by
-> `apps/trading/data_sync/` through the NautilusTrader IB adapter and IB Gateway, and stored in the Nautilus
-> catalog at `data/nautilus_catalog/`. One loop does history and nightly updates; see
-> `docs/data-sync/how-it-works.md`. The Postgres/Parquet tiers below describe the earlier design and the store
-> the API still reads from until it is pointed at the catalog.
+Daily bars are synced by `apps/trading/data_sync/` through the NautilusTrader IB adapter and IB Gateway
+(ADR-012 to ADR-015) and stored in the Nautilus catalog at `data/nautilus_catalog/`, the only price store
+(no Postgres copy, no separate Parquet/DuckDB store). One loop does history and nightly updates; see
+`docs/data-sync/how-it-works.md`. The sync is the only writer of the catalog; the API, worker jobs and
+backtests only read it.
 
-Physical components (current):
+Logical responsibilities:
+- Historical backfill and nightly updates (one restartable loop)
+- Data checks: overlap check, trading-calendar gap check, Yahoo fill for days IB lacks
+- Live feed ingestion for trading and dashboards (pending, with the trading engine)
+
+Physical components:
 - `apps/trading/data_sync/` (sync loop, catalog store, calendar, Yahoo fallback, scheduler, CLI)
 - `config/nautilus_sync.yaml` (connection, pacing, instrument list)
 - `data/nautilus_catalog/` (bars, instruments, `sync_state.json`, `supplemental_bars.csv`)
 - `data/calendars/` (NYSE/NASDAQ trading days and holidays)
 - `scripts/register-nautilus-sync-task.ps1` (Windows logon task for the nightly scheduler)
+- `data/postgres/init/` (app tables; `market_data` schema holds corporate events and rolling metrics, not bars)
+- `infra/docker-compose.yml` (`postgres`, `redis`, `minio`; the catalog is mounted read-only into `api` and `workers`)
 
-Logical responsibilities (earlier design):
-- Historical backfill (one-time, restartable)
-- Daily incremental updates
-- Live feed ingestion for trading and dashboards
-- Tiered persistence: hot in Postgres, cold in Parquet
-
-Physical components (earlier design):
-- `apps/workers/jobs/backfill.py`
-- `apps/workers/jobs/daily_refresh.py`
-- `apps/workers/jobs/archive_cold_bars.py`
-- `apps/workers/market_data/` (ParquetStore, PostgresBarStore, DuckDbMetaStore, ...)
-- `data/parquet/price-data/` (partitioned: asset_class / exchange / frequency / year)
-- `data/duckdb/market_data.duckdb` (job metadata, coverage, slice state)
-- `data/postgres/init/` (SQL migrations 001–003)
-- `infra/docker-compose.yml` (`postgres`, `redis`, `minio`)
-
-### Tiered storage boundary
-
-```
-bars with timestamp >= hot_cutoff  →  Postgres  market_data.daily_bars
-bars with timestamp <  hot_cutoff  →  Parquet   price-data/asset_class=.../year=.../part-*.parquet
-```
-
-`hot_cutoff = first day of month (now − hot_window_months)`.  Default: 6 months.
-The archive job (`archive_cold_bars.py`) runs periodically to drain Postgres rows that
-have aged past the cutoff into Parquet, keeping the hot tier bounded.
+The earlier design (IBKR Client Portal Gateway, Postgres hot tier + partitioned Parquet cold tier, DuckDB
+metadata, archive job) was removed on 2026-12-17; ADR-001 and ADR-003 record it.
 
 ---
 
@@ -72,7 +55,7 @@ Logical responsibilities:
 Physical components:
 - `apps/trading/nautilus_runner/main.py`
 - `apps/trading/strategies/`
-- `apps/trading/adapters/ibkr_config.example.yaml`
+- `apps/trading/data_sync/` (price sync, see section 1)
 
 ---
 
@@ -81,7 +64,7 @@ Physical components:
 Logical responsibilities:
 - REST APIs for the frontend and external clients
 - WebSocket live streams (PnL, orders, positions, chart ticks)
-- Tiered reads from Postgres (hot) and Parquet/DuckDB (cold)
+- Price bar reads from the Nautilus catalog
 - Auth: JWT issue and validation
 - Control endpoints for strategy lifecycle and parameters
 
@@ -89,7 +72,7 @@ Physical components:
 - `apps/api/app/main.py` — FastAPI app, router registration
 - `apps/api/app/auth/` — JWT, bcrypt, `get_current_user` dependency
 - `apps/api/app/db/connection.py` — psycopg2 connection dependency
-- `apps/api/app/lib/bar_reader.py` — tiered OHLCV query (hot + cold merge)
+- `apps/api/app/lib/bar_reader.py` — OHLCV reads from the Nautilus catalog (symbol/exchange → bar type)
 - `apps/api/app/api/routes/` — auth, users, bars, dashboard, strategies
 - `apps/api/app/api/schemas/` — Pydantic response models (ChartSeries, etc.)
 - `apps/api/app/ws/manager.py` — WebSocket connection manager
@@ -109,7 +92,7 @@ Physical components:
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/v1/bars/{symbol}` | ✓ | OHLCV bars — tiered hot+cold read → `ChartSeries` |
+| GET | `/api/v1/bars/{symbol}` | ✓ | OHLCV bars from the Nautilus catalog → `ChartSeries` (404 if not synced) |
 | GET | `/api/v1/indicators/{symbol}` | ✓ | Computed indicator series (SMA/EMA/WMA/BB/RSI/MACD/ATR) → `list[ChartSeries]` |
 | GET | `/api/v1/events/{symbol}` | ✓ | Corporate event markers (dividends, splits, earnings) → `list[EventMarker]` |
 
@@ -184,7 +167,7 @@ Physical components:
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/v1/jobs/fetch-bars` | ✓ | Enqueue on-demand IBKR bar fetch → ARQ job; returns job_id + 202 |
+| POST | `/api/v1/jobs/precompute-metrics` | ✓ | Enqueue a rolling-metrics recomputation → ARQ job; returns job_id + 202 |
 | GET | `/api/v1/jobs/{job_id}` | ✓ | Poll ARQ job status (queued / in_progress / complete / failed) |
 | GET | `/api/v1/market-data/metrics/{symbol}` | ✓ | Pre-aggregated rolling metrics (1Y/2Y/3Y/5Y) from nightly worker |
 
@@ -226,16 +209,17 @@ Physical components:
 ## 5) Orchestration / Scheduling
 
 Logical responsibilities:
-- Backfill and refresh scheduling
-- Cold archival scheduling
+- Price sync scheduling (next to IB Gateway)
+- Nightly metrics and weekly corporate-event refresh (ARQ cron)
 - Async on-demand job execution (ARQ)
 - Environment coordination across backtest / paper / live
 
 Physical components:
 - `apps/trading/data_sync/scheduler.py` (nightly market data sync on Nautilus's `LiveClock`, 22:00 New York weekdays)
-- `apps/workers/` (standalone job scripts)
+- `apps/workers/jobs/` (`precompute_metrics.py`, `fetch_events.py`; read the instrument list from
+  `config/nautilus_sync.yaml` and bars from the catalog)
+- `apps/workers/arq_worker.py` (ARQ worker: metrics daily 05:00 UTC, events Saturdays 06:00 UTC)
 - `infra/docker-compose.yml` (local orchestration)
-- ARQ worker process (Phase 6 — Redis-backed async queue for on-demand tasks)
 
 ---
 
@@ -279,30 +263,21 @@ IB Gateway (socket API, port 4002)
   Nautilus ParquetDataCatalog  data/nautilus_catalog/
         │
         ├── backtests (Nautilus engine)
-        └── API / dashboards (catalog reader: pending)
+        ├── API: app/lib/bar_reader.py  →  /bars, /indicators, portfolio curves
+        └── workers: precompute_metrics  →  Postgres market_data.rolling_metrics
 ```
 
-Earlier design (still what the API reads):
+API read request for bars:
 
 ```
-IBKR (Client Portal Gateway)
-        │  NautilusTrader adapter
+GET /bars/AAPL?exchange=NASDAQ
+        │
+        ├─ Redis cache hit  ──► return
         ▼
-  IbkrHistoricalClient
-        │
-        ├─── bars >= hot_cutoff ──► PostgresBarStore  (market_data.daily_bars)
-        │                                  │
-        │                          periodic archive job
-        │                                  │
-        └─── bars <  hot_cutoff ──► ParquetStore  (price-data/.../year=YYYY/part-*.parquet)
-                                           │
-                                    DuckDB (query engine)
-
-API read request for bars
-        │
-        ├─ range entirely hot  ──► SELECT FROM market_data.daily_bars
-        ├─ range entirely cold ──► DuckDB read_parquet(...)
-        └─ range spans both    ──► both, concat + dedup on timestamp
+  resolve bar type  AAPL + NASDAQ + daily  →  AAPL.NASDAQ-1-DAY-LAST-EXTERNAL
+        │   (BRK.B → BRK-B.NYSE..., indices → ^NDX.NASDAQ..., INDU → ^DJI.CME via config local_symbol)
+        ▼
+  ParquetDataCatalog.bars(...)  →  DataFrame (timestamp = trading date)  →  ChartSeries
 ```
 
 ---

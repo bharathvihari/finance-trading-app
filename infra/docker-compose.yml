@@ -59,6 +59,9 @@ services:
     container_name: fta-api
     env_file:
       - ../.env
+    volumes:
+      # Price catalog written on the host by apps/trading/data_sync (read-only here)
+      - ../data/nautilus_catalog:/app/data/nautilus_catalog:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -82,6 +85,9 @@ services:
     container_name: fta-workers
     env_file:
       - ../.env
+    volumes:
+      # Price catalog written on the host by apps/trading/data_sync (read-only here)
+      - ../data/nautilus_catalog:/app/data/nautilus_catalog:ro
     command: ["python", "-m", "arq", "apps.workers.arq_worker.WorkerSettings"]
     depends_on:
       postgres:

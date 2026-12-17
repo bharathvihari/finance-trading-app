@@ -51,3 +51,13 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 - EA and WBD were delisted in 2026, PSKY is not found, AGPXX is a money market fund: all unresolved at IB; left in the
   list pending the owner's decision.
 - Gap filling uses Yahoo only, never the old Client Portal data.
+
+### Smaller decisions (2026-12-17)
+- The old Client Portal sync was removed: `apps/workers/market_data/`, the backfill / daily refresh / retry /
+  validate / split-adjust / archive jobs, `config/market_data.*.yaml`, `apps/trading/data_import/`, the Postgres
+  `market_data.daily_bars` table and the April 2026 logs. ADR-001 and ADR-003 stay as history.
+- The API reads bars from the Nautilus catalog (`app/lib/bar_reader.py`). The worker jobs that stay
+  (`precompute_metrics`, `fetch_events`) read the instrument list from `config/nautilus_sync.yaml`.
+- No on-demand IBKR fetch from the API: the sync is the only catalog writer (Nautilus allows one writer).
+  A new symbol is added to `config/nautilus_sync.yaml` and arrives with the next sync run.
+- NautilusTrader 1.220.0 is no longer on PyPI; requirements files add Nautilus's own package index.

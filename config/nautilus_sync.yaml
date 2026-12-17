@@ -94,7 +94,7 @@ universe:
     NYSE:
       priority_symbols: [BRK.B, JPM, KHC, AZN]   # KHC moved from NASDAQ (IB lists it on NYSE); AZN from the work-machine list, NYSE at IB
       symbols: [V, KO]
-  # Same stock list as config/market_data.backfill.yaml (KHC moved to NYSE). Daily bars only.
+  # Daily bars only. Adding a symbol here: the next sync run downloads its full history.
   # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
   # AGPXX is a money market fund. They stay listed and are reported as unresolved.
   # Indices need the IB exchange that lists them (not SMART). DJI is "INDU" in IB.

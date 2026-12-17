@@ -139,7 +139,7 @@ def update_annotation(
     return _row_to_response(row)
 
 
-@router.delete("/{annotation_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{annotation_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_annotation(
     annotation_id: str,
     current_user: CurrentUser = Depends(get_current_user),

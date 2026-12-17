@@ -13,9 +13,12 @@ Build a personal-first finance trading platform that can scale to multi-user usa
   fallback, with provenance, for days IB does not have (ADR-015).
 - Scope: daily bars only, for the instrument list in the config (~213 instruments: NASDAQ, NYSE, NDX/SPX/Dow indices).
 - Runbook: `docs/data-sync/runbook.md`; loop explainer: `docs/data-sync/how-it-works.md`.
-- The earlier Client Portal Gateway pipeline (`apps/workers/jobs/backfill.py`, partitioned Parquet + DuckDB metadata)
-  is no longer the data path.
-- Pending: the API and dashboards still read bars from the old Postgres/Parquet store and need a catalog reader.
+- The API (`apps/api/app/lib/bar_reader.py`) and the worker jobs read bars from the catalog. The earlier Client
+  Portal Gateway pipeline and its Postgres/Parquet/DuckDB store were removed on 2026-12-17.
+- Pending: split/dividend adjustment at read time (bars are stored unadjusted; splits and dividends are in
+  Postgres `market_data.corporate_events`, filled weekly from Yahoo by `apps/workers/jobs/fetch_events.py`).
+- Later: other bar sizes (1-hour, 4-hour) by adding bar specs to the sync; the API already maps `1h`/`4h`
+  to `1-HOUR-LAST`/`4-HOUR-LAST`. IB limits how far back intraday history goes.
 
 ## 3. Dashboard Requirements (Partially Implemented / Pending UI)
 - Multi-user personalized dashboards.
@@ -33,5 +36,6 @@ Build a personal-first finance trading platform that can scale to multi-user usa
 
 ## 5. Platform Requirements
 - Postgres is the main application DB target (users, auth, dashboards, portfolios, strategy configs, alerts, backtest metadata).
-- The NautilusTrader catalog (Parquet) is the time-series layer for price bars; DuckDB may be used to query it.
+- The NautilusTrader catalog (Parquet) is the only store for price bars; Postgres holds app data, corporate events
+  and pre-computed metrics.
 - Redis/event streaming for live UI updates is part of target architecture.

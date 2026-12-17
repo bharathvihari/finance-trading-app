@@ -30,9 +30,8 @@ MB at most. There is no performance need for a separate hot tier.
 - File-based; backup is a folder copy.
 
 ### Bad
-- The API's existing bar read path (Postgres `market_data.daily_bars` + DuckDB over `data/parquet/price-data`) does not
-  read the catalog yet. The dashboards need a reader for the catalog (Nautilus `catalog.bars()` or DuckDB over its
-  Parquet files) before they can use the new data.
+- The API and worker jobs need Nautilus installed to read the catalog (`catalog.bars()`, in
+  `apps/api/app/lib/bar_reader.py`, done 2026-12-17).
 - Nautilus requires catalog files to cover disjoint time ranges, so filling a hole inside a file means rewriting that file.
 - The catalog format is tied to the Nautilus version (1.220.0). An upgrade may need a catalog migration.
 - Prices are unadjusted; split/dividend adjustment has to be applied at read time for charts and returns.

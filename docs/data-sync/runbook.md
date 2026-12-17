@@ -1,13 +1,14 @@
 # Market data sync with NautilusTrader (IBKR TWS -> Nautilus catalog)
 
-This replaces the custom IBKR client and Parquet/DuckDB backfill in `apps/workers` for price data.
+This is the only price data path. (It replaced a custom IBKR Client Portal client with a Parquet/DuckDB store,
+removed on 2026-12-17.)
 All requests go through NautilusTrader's Interactive Brokers adapter, and bars are stored in a
 Nautilus `ParquetDataCatalog`, the native format Nautilus backtests and live nodes read.
 
 ## What gets synced
 
 - **Daily bars only.** The bar type is `1-DAY-LAST`, which is IB `TRADES` data, unadjusted.
-- **Only the configured stock list.** It is the same list as `config/market_data.backfill.yaml`:
+- **Only the configured stock list**:
   205 NASDAQ stocks, AGPXX, 4 NYSE stocks, and the NDX, SPX and Dow Jones (IB symbol `INDU`) indices.
 - Edit the list in `config/nautilus_sync.yaml` under `universe`.
 

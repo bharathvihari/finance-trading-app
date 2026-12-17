@@ -110,7 +110,7 @@ def update_broker_account(
     return _row_to_broker(row)
 
 
-@router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_broker_account(
     account_id: str,
     current_user: CurrentUser = Depends(get_current_user),

@@ -195,7 +195,7 @@ See `.env.template` for complete list. Key categories:
 - **Database**: `POSTGRES_HOST`, `POSTGRES_PASSWORD`, etc.
 - **Cache/Queue**: `REDIS_HOST`, `REDIS_PORT`
 - **Auth**: `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `JWT_EXPIRE_MINUTES`
-- **Storage**: `PARQUET_ROOT`, `DUCKDB_PATH`, `HOT_WINDOW_MONTHS`
+- **Price data**: `NAUTILUS_CATALOG_PATH`, `NAUTILUS_SYNC_CONFIG`
 - **Reverse Proxy**: `NGINX_TLS_CERT`, `NGINX_TLS_KEY`
 
 All variables are read from `.env` at container start time via `env_file:` directive.

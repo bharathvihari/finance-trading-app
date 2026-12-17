@@ -24,13 +24,14 @@ Alternatives:
 ## Decision
 Use **ARQ** (Async Redis Queue):
 - Workers are async Python functions decorated with ARQ's worker protocol.
-- The FastAPI API enqueues jobs via `await arq_pool.enqueue_job("fetch_bars", symbol, ...)`.
+- The FastAPI API enqueues jobs via `await arq_pool.enqueue_job("precompute_metrics_task")`.
 - The same Redis instance (already in docker-compose) acts as the broker.
 - ARQ supports cron-style scheduled functions — replaces the need for a separate scheduler
   for the precompute use case.
 
-The `workers` Docker service (currently running `daily_refresh.py` directly) will be extended
-to run the ARQ worker pool, which includes daily refresh, precompute, and on-demand tasks.
+The `workers` Docker service runs the ARQ worker pool: nightly metrics precompute and weekly corporate
+events. Price data is not an ARQ task: the IBKR sync runs on its own schedule next to IB Gateway
+(ADR-014), because it is the only writer of the Nautilus catalog.
 
 ## Consequences
 

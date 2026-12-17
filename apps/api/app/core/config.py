@@ -1,4 +1,10 @@
+from pathlib import Path
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# This file is apps/api/app/core/config.py
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class Settings(BaseSettings):
@@ -10,11 +16,12 @@ class Settings(BaseSettings):
     redis_host: str = "localhost"
     redis_port: int = 6379
 
-    # --- Parquet / DuckDB (cold tier) ---
-    parquet_root: str = "data/parquet/price-data"
-    duckdb_path: str = "data/duckdb/market_data.duckdb"
+    # --- Price bars: NautilusTrader data catalog, written by apps/trading/data_sync ---
+    # Relative paths are resolved against the repository root.
+    nautilus_catalog_path: str = "data/nautilus_catalog"
+    nautilus_sync_config: str = "config/nautilus_sync.yaml"
 
-    # --- Postgres (hot tier) ---
+    # --- Postgres (app data: users, dashboards, portfolios, events, metrics) ---
     postgres_enabled: bool = False
     postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
@@ -22,10 +29,6 @@ class Settings(BaseSettings):
     postgres_user: str = "trading_user"
     postgres_password: str = "trading_pass"
     postgres_schema: str = "market_data"
-    postgres_bars_table: str = "daily_bars"
-
-    # Must match the value used in the backfill job so the tier boundary aligns.
-    hot_window_months: int = 6
 
     # --- Auth / JWT ---
     jwt_secret_key: str = "change-me-in-production"
@@ -34,6 +37,12 @@ class Settings(BaseSettings):
 
     # --- Cache (Redis) ---
     cache_enabled: bool = True
+
+    @field_validator("nautilus_catalog_path", "nautilus_sync_config")
+    @classmethod
+    def _from_repo_root(cls, value: str) -> str:
+        path = Path(value)
+        return str(path if path.is_absolute() else REPO_ROOT / path)
 
 
 settings = Settings()

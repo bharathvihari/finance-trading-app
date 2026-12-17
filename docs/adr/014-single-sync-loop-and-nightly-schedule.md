@@ -31,8 +31,8 @@ step is extra code and extra ways to fail. Adding a new stock also needed a deci
 - **Schedule:** `python -m data_sync.scheduler` uses Nautilus's `LiveClock` time alerts to run the loop at
   22:00 America/New_York on weekdays, and runs at once on start if the last scheduled run was missed.
   `scripts/register-nautilus-sync-task.ps1` registers it as a Windows logon task (not yet registered).
-- **Scope:** daily bars only, for the instrument list in `config/nautilus_sync.yaml` (the same list as the earlier
-  `config/market_data.backfill.yaml`, with KHC moved to NYSE and the Dow given its IB name DJI).
+- **Scope:** daily bars only, for the instrument list in `config/nautilus_sync.yaml` (taken from the earlier Client Portal
+  config, with KHC moved to NYSE and the Dow given its IB name DJI).
 
 ## Consequences
 

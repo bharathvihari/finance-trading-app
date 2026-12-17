@@ -87,7 +87,7 @@ Ensures:
 - **PostgreSQL**: `POSTGRES_HOST`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, etc.
 - **Redis**: `REDIS_HOST`, `REDIS_PORT`
 - **JWT Auth**: `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `JWT_EXPIRE_MINUTES`
-- **Storage**: `PARQUET_ROOT`, `DUCKDB_PATH`, `HOT_WINDOW_MONTHS`
+- **Price data**: `NAUTILUS_CATALOG_PATH`, `NAUTILUS_SYNC_CONFIG` (renamed 2026-12-17 from the old Parquet/DuckDB settings)
 - **Nginx**: `NGINX_TLS_CERT`, `NGINX_TLS_KEY`
 - **Logging**: `LOG_LEVEL`, `DEBUG`
 

@@ -34,8 +34,7 @@ IBKR offers three ways in:
   (paper trading was not enabled on the account). The sync only reads data; "Read-Only API" can be ticked in the gateway.
 - Pacing is ours, because Nautilus does not pace historical requests: one request at a time, 1 s apart, and on an
   IB pacing error retry after 30 s, 60 s, 120 s (`pacing:` section).
-- New code lives in `apps/trading/data_sync/`. The old Client Portal code stays in the repo untouched but is no
-  longer the data path.
+- New code lives in `apps/trading/data_sync/`. The old Client Portal code was removed on 2026-12-17.
 
 ## Consequences
 

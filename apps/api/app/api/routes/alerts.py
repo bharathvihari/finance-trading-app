@@ -144,7 +144,7 @@ def update_alert(
     return _row_to_alert(row)
 
 
-@router.delete("/{alert_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{alert_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_alert(
     alert_id: str,
     current_user: CurrentUser = Depends(get_current_user),

@@ -1,15 +1,16 @@
 """
 Nightly pre-aggregation of rolling performance metrics per symbol.
 
-For each symbol in the universe, reads the last N years of daily bars from
-the tiered store and computes: total_return, CAGR, max_drawdown, volatility,
-Sharpe, and Sortino. Results are upserted into market_data.rolling_metrics.
+For each instrument in config/nautilus_sync.yaml, reads the last N years of
+daily bars from the NautilusTrader catalog and computes: total_return, CAGR,
+max_drawdown, volatility, Sharpe and Sortino. Results are upserted into
+market_data.rolling_metrics, which the API reads instead of computing on every
+request.
 
-The API reads from this table instead of computing on every request, keeping
-p95 latency well under the 500 ms target for popular symbols.
+Run it after the nightly price sync (apps/trading/data_sync).
 
-Usage:
-    python -m jobs.precompute_metrics                      # full universe
+Usage (from apps/workers):
+    python -m jobs.precompute_metrics                      # every instrument
     python -m jobs.precompute_metrics --symbols AAPL MSFT  # specific symbols
     python -m jobs.precompute_metrics --windows 252 756    # specific windows
 
@@ -18,84 +19,53 @@ Also called as an ARQ cron task (see arq_worker.py).
 from __future__ import annotations
 
 import argparse
-import sys
+import math
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pandas as pd
-import psycopg2
 from psycopg2.extras import execute_values
 
-# Allow running as a script from the repo root.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from jobs.common import bar_reader, connect_postgres, filter_symbols, job_logger, load_sync
 
-from market_data.config import load_job_config
-from market_data.logger import StructuredLogger
-from market_data.parquet_store import ParquetStore
-from market_data.postgres_store import PostgresBarStore
-from market_data.universe_loader import load_universe
-
-# Import metrics lib from the API package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "api"))
 from app.lib.metrics import compute_metrics
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_WINDOWS = [252, 504, 756, 1260]   # 1Y, 2Y, 3Y, 5Y
+_MIN_BARS = 30
 
 
-def _hot_cutoff(hot_window_months: int) -> datetime:
-    now = datetime.now(timezone.utc)
-    month = now.month - hot_window_months
-    year = now.year
-    while month <= 0:
-        month += 12
-        year -= 1
-    return datetime(year, month, 1, tzinfo=timezone.utc)
-
-
-def _read_bars(
-    symbol: str,
-    exchange: str,
-    asset_class: str,
-    parquet_store: ParquetStore,
-    hot_store: PostgresBarStore | None,
-    hot_cutoff: datetime,
-    max_days: int,
-) -> pd.Series:
-    """Return a date-indexed close price series for the last max_days bars."""
-    cold_df = parquet_store.read_bars(
-        symbol=symbol, exchange=exchange, frequency="daily",
-        asset_class=asset_class,
-    )
-    frames = []
-    if not cold_df.empty:
-        frames.append(cold_df)
-    if hot_store is not None:
-        # Read everything in hot tier for this symbol
-        hot_df = hot_store.read_bars_for_partition(
-            asset_class=asset_class, exchange=exchange,
-            frequency="daily", year=datetime.now(timezone.utc).year,
-            cutoff_utc=datetime(9999, 1, 1, tzinfo=timezone.utc),  # no cutoff — read all
-        )
-        if not hot_df.empty:
-            frames.append(hot_df)
-
-    if not frames:
+def closes_for(reader, bar_type: str, max_days: int) -> pd.Series:
+    """Date-indexed close prices: the last `max_days` stored bars."""
+    frame = reader.read_bar_type(bar_type)
+    if frame.empty:
         return pd.Series(dtype=float)
+    closes = frame.set_index("timestamp")["close"]
+    return closes.iloc[-max_days:] if len(closes) > max_days else closes
 
-    combined = (
-        pd.concat(frames, ignore_index=True)
-        .drop_duplicates(subset=["symbol", "exchange", "asset_class", "frequency", "timestamp"])
-        .sort_values("timestamp")
-        .set_index("timestamp")["close"]
-    )
-    # Keep only the last max_days bars
-    return combined.iloc[-max_days:] if len(combined) > max_days else combined
+
+def metric_rows(item, closes: pd.Series, windows: list[int], now: datetime) -> list[tuple]:
+    """rows: (symbol, exchange, asset_class, frequency, as_of_date, window_days,
+              total_return, cagr, max_drawdown, volatility, sharpe, sortino, computed_at)"""
+    as_of_date = closes.index[-1].date()
+    rows: list[tuple] = []
+    for window in windows:
+        window_closes = closes.iloc[-window:] if len(closes) >= window else closes
+        if len(window_closes) < _MIN_BARS:
+            continue
+        m = compute_metrics(window_closes)
+        rows.append((
+            item.symbol, item.exchange, item.asset_class, "daily", as_of_date, window,
+            _nan_to_none(m["total_return"]),
+            _nan_to_none(m["cagr"]),
+            _nan_to_none(m["max_drawdown"]),
+            _nan_to_none(m["volatility"]),
+            _nan_to_none(m["sharpe"]),
+            _nan_to_none(m["sortino"]),
+            now,
+        ))
+    return rows
 
 
 def _upsert_metrics(conn, rows: list[tuple]) -> None:
-    """rows: (symbol, exchange, asset_class, frequency, as_of_date, window_days,
-              total_return, cagr, max_drawdown, volatility, sharpe, sortino, computed_at)"""
     with conn.cursor() as cur:
         execute_values(
             cur,
@@ -124,73 +94,29 @@ def run_precompute(
     windows: list[int] | None = None,
 ) -> None:
     windows = windows or _DEFAULT_WINDOWS
-    cfg = load_job_config(_REPO_ROOT / "config" / "market_data.backfill.yaml")
-    pg_cfg = cfg.postgres
-    universe = load_universe(cfg)
-    logger = StructuredLogger(job_name="precompute_metrics",
-                              log_dir=_REPO_ROOT / "data" / "logs")
-    logger.set_run_id(f"metrics-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}")
-
-    parquet_store = ParquetStore(_REPO_ROOT / cfg.storage.parquet_root)
-    hot_cutoff = _hot_cutoff(pg_cfg.hot_window_months) if pg_cfg.enabled else None
-    hot_store: PostgresBarStore | None = (
-        PostgresBarStore.from_config(pg_cfg) if pg_cfg.enabled else None
-    )
-
-    conn = psycopg2.connect(
-        host=pg_cfg.host, port=pg_cfg.port, dbname=pg_cfg.database,
-        user=pg_cfg.user, password=pg_cfg.password,
-    )
+    cfg, universe = load_sync()
+    reader = bar_reader(cfg)
+    logger = job_logger("precompute_metrics", cfg)
     now = datetime.now(timezone.utc)
-    as_of_date = now.date()
+    logger.run_id = f"metrics-{now:%Y%m%dT%H%M%S}"
+
+    conn = connect_postgres()
     total_rows = 0
-
     try:
-        for instrument in universe.instruments:
-            if symbols_filter and instrument.symbol not in symbols_filter:
+        for item in filter_symbols(universe, symbols_filter):
+            bar_type = str(item.bar_type(cfg.bars.bar_spec))
+            closes = closes_for(reader, bar_type, max(windows) + 5)
+            if len(closes) < _MIN_BARS:
+                logger.log("skip_insufficient", symbol=item.symbol, bar_type=bar_type, bars=len(closes))
                 continue
 
-            max_window = max(windows)
-            closes = _read_bars(
-                symbol=instrument.symbol,
-                exchange=instrument.exchange,
-                asset_class=instrument.asset_class,
-                parquet_store=parquet_store,
-                hot_store=hot_store,
-                hot_cutoff=hot_cutoff,
-                max_days=max_window + 5,   # small buffer for weekends
-            )
-
-            if closes.empty or len(closes) < 30:
-                logger.log("skip_insufficient", symbol=instrument.symbol,
-                           bars=len(closes))
-                continue
-
-            rows: list[tuple] = []
-            for w in windows:
-                window_closes = closes.iloc[-w:] if len(closes) >= w else closes
-                if len(window_closes) < 30:
-                    continue
-                m = compute_metrics(window_closes)
-                rows.append((
-                    instrument.symbol, instrument.exchange, instrument.asset_class,
-                    "daily", as_of_date, w,
-                    _nan_to_none(m["total_return"]),
-                    _nan_to_none(m["cagr"]),
-                    _nan_to_none(m["max_drawdown"]),
-                    _nan_to_none(m["volatility"]),
-                    _nan_to_none(m["sharpe"]),
-                    _nan_to_none(m["sortino"]),
-                    now,
-                ))
-
+            rows = metric_rows(item, closes, windows, now)
             if rows:
                 _upsert_metrics(conn, rows)
                 total_rows += len(rows)
-                logger.log("symbol_done", symbol=instrument.symbol,
-                           windows=len(rows))
+                logger.log("symbol_done", symbol=item.symbol, windows=len(rows))
 
-        print(f"precompute_metrics complete — {total_rows} metric rows upserted.")
+        print(f"precompute_metrics complete: {total_rows} metric rows upserted.")
         logger.log("job_end", total_rows=total_rows)
     finally:
         conn.close()
@@ -198,7 +124,6 @@ def run_precompute(
 
 
 def _nan_to_none(v: float) -> float | None:
-    import math
     return None if math.isnan(v) else v
 
 
