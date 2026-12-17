@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 
 class CreateBrokerAccountRequest(BaseModel):
-    broker: Literal["ibkr", "paper", "demo", "manual"]
+    broker: Literal["ibkr", "etoro", "paper", "demo", "manual"]
     display_name: str
     account_ref: str | None = None
     currency: str = "USD"
@@ -100,6 +100,37 @@ class PositionResponse(BaseModel):
     notes: str | None
     created_at: datetime
     updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Trades (trade history, ADR-018)
+# ---------------------------------------------------------------------------
+
+class CreateTradeRequest(BaseModel):
+    symbol: str
+    exchange: str = Field(description="NASDAQ / NYSE / ... as in config/nautilus_sync.yaml")
+    side: Literal["BUY", "SELL"]
+    quantity: float = Field(gt=0, description="Shares as traded (before any later split)")
+    price: float = Field(ge=0, description="Per share, in `currency`")
+    fees: float = Field(default=0.0, ge=0)
+    currency: str = "USD"
+    traded_at: datetime
+    notes: str | None = None
+
+
+class TradeResponse(BaseModel):
+    id: UUID
+    source: str
+    external_id: str
+    symbol: str
+    exchange: str
+    side: str
+    quantity: float
+    price: float
+    fees: float
+    currency: str
+    traded_at: datetime
+    notes: str | None
 
 
 # ---------------------------------------------------------------------------

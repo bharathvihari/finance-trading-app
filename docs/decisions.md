@@ -42,6 +42,8 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 | 014 | 2026-12-16 | One sync loop, priority stocks first, nightly run on Nautilus's clock |
 | 015 | 2026-12-16 | Data quality: 3-day overlap check, trading-calendar gap check, Yahoo fallback only for IB-missing days |
 | 016 | 2026-12-17 | Trial FINOS Workspace as the dashboard shell; our API serves its widgets (first: Lightweight Charts price chart) |
+| 017 | 2026-12-17 | Split/dividend adjustment at read time (only where stored prices jump); corporate events fetched after every nightly sync |
+| 018 | 2026-12-17 | Trade history table fed by broker imports (IBKR Flex + live positions via NautilusTrader, eToro statements); portfolios worked out from it |
 
 ### Smaller decisions (2026-12-16)
 - Daily bars only, unadjusted, regular trading hours; only the instruments listed in `config/nautilus_sync.yaml`.
@@ -77,6 +79,26 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 - Tick-by-tick data stays out of scope for now. Readiness: the Nautilus catalog can store ticks, the WebSocket/Redis
   channels are already designed, and Perspective is the candidate for fast live tables.
 - Docker runs on the home laptop only (ADR-011 update). The FINOS data backend runs on the host next to the catalog.
+- Dashboard widgets for FINOS Workspace (ADR-016):
+  - price chart, comparison chart, market overview table, portfolio overview table, data health table;
+  - a ready-made "Trading App" dashboard (`apps.json`) with Markets, Portfolio and Data tabs.
+- The portfolio widget shows a user's positions only when `WORKSPACE_BACKEND_KEY` is set.
+  - Reason: it trusts the `X-Workspace-User` email that FINOS's server adds (and overrides).
+  - The email must match `users.email`; only that user's portfolios are read.
+- Widgets read "the last N days" counted back from the newest stored day, not from today, so they still show the
+  latest prices if the sync stops for a while.
+- The stock list stays grouped by listing exchange, which is also how IBKR sells US data:
+  - NASDAQ = Network C, NYSE = Network A, about USD 1.50/month each;
+  - ETFs would go in an `ARCA` group (Network B);
+  - a Yahoo check on 2026-12-17 confirmed all 205 Nasdaq and 6 NYSE symbols; there are no ETFs yet. AGPXX is a money
+    market fund, not exchange traded.
+- Portfolio dashboards (ADR-018):
+  - the Portfolio tab shows the overview table, value over time, one stock's trades on its chart, and all trades;
+  - average cost method; quantities on today's share basis after splits; cash dividends not counted yet;
+  - IBKR history from Flex statements (the IB API only gives today's executions); IBKR current positions through
+    NautilusTrader's IB client, used only as a check;
+  - eToro from the account statement file (no API for personal accounts); short, leveraged and CFD positions skipped;
+  - the nightly IBKR import is off until the Flex token and the owner's email are in `.env`.
 - `CLAUDE.md` was added to the repo (copied from the agentmesh project, paths adapted). It asks for:
   - edit logs in `docs/edits/`;
   - the history log in `docs/evolution/project_evolution_challenges.md`;

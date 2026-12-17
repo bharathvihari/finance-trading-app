@@ -1,7 +1,22 @@
-# FINOS Workspace trial: price chart widget (home laptop)
+# FINOS Workspace trial: Trading App dashboards (home laptop)
 
 Goal: run FINOS Workspace (the open-source dashboard app, see `docs/dashboard-options-research.md` section 9) on the
-home laptop and show one widget from this app: a **Price chart** of any stock or index in the Nautilus catalog.
+home laptop with this app's widgets:
+
+| Widget | Shows | Needs |
+|---|---|---|
+| Price chart | candles, averages, volume, split/dividend/earnings markers | catalog |
+| Comparison chart | several instruments from 100, total return, per-year growth, worst drop, volatility | catalog |
+| Market overview | every instrument: close, 1D…1Y change, from 52-week high, vs 200-day average | catalog |
+| Portfolio overview | your holdings: value, P&L (unrealized and realized), today, weight, IBKR check | catalog + Postgres + key |
+| Portfolio value over time | value vs money put in, day by day; money bought/sold per day; per-stock totals | + trade history |
+| Stock trades | one stock's price with buy/sell arrows, average cost, shares held, its trades | + trade history |
+| Trades | every buy and sell | + trade history |
+| Data health | is the sync up to date, what needs a look | catalog + sync_state.json |
+
+Split/dividend adjustment (ADR-017) and event markers need Postgres with corporate events; without it, prices show as
+stored and the widget says so. The "Trading App" dashboard template opens all of them in Markets / Portfolio / Data
+tabs. The trade history comes from IBKR and eToro imports: `docs/portfolio-import.md`.
 
 Docker is only used on the home laptop, never on the work laptop.
 
@@ -49,8 +64,24 @@ Quick checks in a browser:
 - <http://localhost:5050/instrument_options> lists your stocks.
 - <http://localhost:5050/price_chart?instrument=AAPL.NASDAQ> shows the chart on its own.
 
-Optional key: set `WORKSPACE_BACKEND_KEY=<long random text>` in `.env` before starting. FINOS Workspace must then
-send it (step 5).
+Key: set `WORKSPACE_BACKEND_KEY=<long random text>` in `.env` before starting. FINOS Workspace must then send it
+(step 5). The portfolio widget shows nothing without it.
+
+Postgres (for split/dividend adjustment, markers and the portfolio): start it from `infra\` with
+`docker compose up -d postgres`. This backend runs outside Docker, so it reaches Postgres at `127.0.0.1`, while the
+`.env` written for the containers says `POSTGRES_HOST=postgres`. Start the backend with an override:
+
+```powershell
+$env:POSTGRES_ENABLED = "true"; $env:POSTGRES_HOST = "127.0.0.1"
+.venv\Scripts\python -m uvicorn app.workspace_backend:app --app-dir apps/api --host 0.0.0.0 --port 5050
+```
+
+Load the corporate events once now (afterwards the nightly scheduler does it after every sync):
+
+```powershell
+$env:POSTGRES_ENABLED = "true"; $env:POSTGRES_HOST = "127.0.0.1"; $env:PYTHONPATH = "apps\workers"
+.venv\Scripts\python -m jobs.fetch_events
+```
 
 ### 3. Get FINOS Workspace (beside this repo, not inside it)
 
@@ -90,7 +121,8 @@ Open <http://localhost:3000> and sign in with that email and password.
 3. Only if you set `WORKSPACE_BACKEND_KEY`: **Add Authentication**, Key `X-Workspace-Key`, Value = your key,
    Location = Header.
 4. **Test**: it should find 1 widget. Select **Add**.
-5. **Create Dashboard** > **Add widgets** > category **Trading App** > **Price chart** > **Add widgets**.
+5. Open **Apps** and choose **Trading App**: a dashboard with the Markets, Portfolio and Data tabs opens.
+   Or **Create Dashboard** > **Add widgets** > category **Trading App** and pick single widgets.
 
 The widget has a parameter bar with:
 - **Instrument**: any stored stock or index;
@@ -101,6 +133,12 @@ The widget has a parameter bar with:
 Switching the app between dark and light redraws the chart in that theme. The AI Agent can read the chart's rows.
 The widget asks for them with `raw=true`.
 
+### 6. Your trades (for the portfolio widgets)
+
+The portfolio widgets read the trades and positions of the Trading App user whose email is the one you sign in to
+FINOS with. Load your IBKR and eToro history as described in **`docs/portfolio-import.md`**. It covers registering
+that email, the IBKR Flex Query and the eToro statement.
+
 ## If something fails
 
 | Symptom | Fix |
@@ -109,18 +147,19 @@ The widget asks for them with `raw=true`.
 | Widget shows a blank frame | `ALLOW_HTML_JS_EXECUTION=true` missing from the FINOS `.env`. Add it, then `docker compose up -d`. |
 | "No daily bars for … in the price catalog yet" | That instrument has no daily bars yet. Run the sync (`docs/data-sync/runbook.md`). |
 | 401 errors | The key in FINOS (step 5.3) doesn't match `WORKSPACE_BACKEND_KEY`. |
+| Note "No corporate events available" | Postgres not reachable from the backend (see the override in step 2), or `jobs.fetch_events` not run yet. |
+| Portfolio: "No Trading App user with the email …" | Register that exact email in the main API (step 6). |
+| Data health shows everything as "behind" | The nightly sync has not run since the last trading day; check `python -m data_sync.cli status`. |
 | Stop everything | `docker compose down` in the FINOS folder; Ctrl+C in the backend terminal. |
 
-## Known limits of this first widget
+## Known limits
 
-- Prices are as stored: **not adjusted** for splits or dividends (adjustment is pending, see requirements).
 - Daily bars only. 1-hour/4-hour bars come when the sync adds them.
-- One instrument per chart. Comparison and portfolio widgets come next.
+- Portfolio totals add currencies without conversion (all US stocks for now).
+- Cash dividends are not in the portfolio profit yet.
 
-## Next widgets (ideas, in order)
+## Next (ideas)
 
-1. Comparison chart: several instruments indexed to 100, with a holiday rule (common days / carry forward).
-2. Market overview table of all instruments: last close, 1D/1M/YTD change. This uses the free Perspective plugin
-   or an HTML table.
-3. Rolling metrics from `market_data.rolling_metrics` (Postgres).
-4. A dashboard template (`apps.json`) that opens these widgets with a linked Instrument parameter.
+1. Dividends and deposits in the portfolio figures.
+2. Watchlists that filter the market overview.
+3. Backtest result widget (equity curve, drawdown, trades) from Nautilus runs.

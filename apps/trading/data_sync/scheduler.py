@@ -10,6 +10,10 @@ Scheduler "at logon"):
 Each sync runs the single backfill loop in a fresh subprocess
 (``python -m data_sync.cli backfill``) so a
 TWS restart or an adapter hiccup never poisons the scheduler itself.
+
+After every sync the ``after_sync`` steps of the config run, also in their own
+subprocess: ``fetch_events`` loads split, dividend and earnings dates for every
+stock into Postgres, so a stock added to the list today has them tonight.
 """
 from __future__ import annotations
 
@@ -57,6 +61,27 @@ def missed_run(last_success_utc: datetime | None, now_utc: datetime, schedule: S
     return last_success_utc is None or last_success_utc < due
 
 
+def after_sync_commands(cfg: SyncConfig) -> list[tuple[str, list[str]]]:
+    """(step name, command) for each enabled after-sync step; run from the repo root."""
+    steps: list[tuple[str, list[str]]] = []
+    if cfg.after_sync.fetch_events:
+        steps.append(("fetch_events", [sys.executable, "-m", "jobs.fetch_events"]))
+    if cfg.after_sync.import_ibkr:
+        steps.append(("import_ibkr", [sys.executable, "-m", "jobs.import_trades", "ibkr"]))
+    return steps
+
+
+def after_sync_env() -> dict[str, str]:
+    """Environment for after-sync steps: the worker jobs package (apps/workers) importable.
+
+    The steps run from the repo root so they read the repo's .env (Postgres settings), as the API does.
+    """
+    env = os.environ.copy()
+    workers = str(repo_root() / "apps" / "workers")
+    env["PYTHONPATH"] = workers + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
 class DailySyncScheduler:
     def __init__(self, cfg: SyncConfig, config_path: Path, logger: JsonlLogger) -> None:
         from nautilus_trader.common.component import LiveClock
@@ -101,7 +126,19 @@ class DailySyncScheduler:
         process = await asyncio.create_subprocess_exec(*cmd, cwd=str(cwd), env=env)
         returncode = await process.wait()
         self.log.log("sync_subprocess_end", returncode=returncode)
+        await self.run_after_sync()
         return returncode
+
+    async def run_after_sync(self) -> None:
+        for name, cmd in after_sync_commands(self.cfg):
+            self.log.log("after_sync_start", step=name, cmd=" ".join(cmd))
+            process = await asyncio.create_subprocess_exec(*cmd, cwd=str(repo_root()), env=after_sync_env())
+            try:
+                code = await asyncio.wait_for(process.wait(), timeout=self.cfg.after_sync.timeout_minutes * 60)
+            except asyncio.TimeoutError:
+                process.kill()
+                code = None
+            self.log.log("after_sync_end", step=name, returncode=code)
 
     async def run_forever(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -142,6 +179,14 @@ def main(argv: list[str] | None = None) -> int:
             [sys.executable, "-m", "data_sync.cli", "--config", str(config_path), "backfill"],
             cwd=str(cwd),
         )
+        for name, cmd in after_sync_commands(cfg):
+            logger.log("after_sync_start", step=name, cmd=" ".join(cmd))
+            try:
+                step_code = subprocess.call(cmd, cwd=str(root), env=after_sync_env(),
+                                            timeout=cfg.after_sync.timeout_minutes * 60)
+            except subprocess.TimeoutExpired:
+                step_code = None
+            logger.log("after_sync_end", step=name, returncode=step_code)
         logger.close()
         return code
 

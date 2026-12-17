@@ -54,6 +54,21 @@
 - **Docker runs on the home laptop only.** The work laptop prepares code and runs non-Docker tests.
   Setup: `docs/finos-workspace-setup.md`.
 
+### Update 2026-12-17: five widgets and a dashboard template
+- **Widgets:** price chart (now with Adjust and event markers), comparison chart, market overview, portfolio
+  overview, data health.
+- **Template:** `apps.json` offers a "Trading App" dashboard with Markets, Portfolio and Data tabs.
+- **Shared code:** pages in `app/lib/workspace_pages.py`; calculations in `app/lib/market_stats.py`,
+  `app/lib/sync_health.py`, `app/lib/portfolio_view.py`; price adjustment in ADR-017.
+- **Portfolio access:** the portfolio widget requires `WORKSPACE_BACKEND_KEY` and the `X-Workspace-User` header that
+  FINOS's server adds.
+
+### Update 2026-12-17 (later): portfolio history widgets
+- Three more widgets on the Portfolio tab: **Portfolio value over time**, **Stock trades** (price with buy/sell
+  arrows, average cost, shares held) and **Trades**. They are worked out from the trade history of ADR-018.
+- New page type `chart_table_page` (summary figures + multi-pane chart + sortable table) in `workspace_pages.py`.
+- All portfolio widgets share one access check (key + signed-in email + owned portfolio).
+
 ## Consequences
 - **Gains:**
   - Dashboards, layouts, users and sharing arrive without building a frontend.

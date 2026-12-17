@@ -169,6 +169,7 @@ AAPL is then marked complete, and the loop moves on to the next stock, MSFT.
 Add it to the second list in `config/nautilus_sync.yaml`. On the next run, every priority stock is topped up first.
 Then the loop reaches the second list, tops up the stocks already there, and reaches the new stock.
 It has no data, so it walks its whole history that same run (about one request per year), then gets the gap check and Yahoo fill.
+Right after the run, the `fetch_events` step loads its split and dividend dates, so its charts are adjusted that same night.
 From the next run on, it only gets the top-up.
 
 ## Rules that apply to every save
@@ -195,6 +196,16 @@ From the next run on, it only gets the top-up.
 At 22:00 New York time on weekdays it runs the loop (`backfill`) in a separate process.
 If it starts after a missed run, it runs straight away.
 `scripts\register-nautilus-sync-task.ps1` makes Windows start it at logon.
+
+After every run (also `--once`), whatever its result, the scheduler runs the `after_sync` steps from the config, each in
+its own process from the repo root:
+- `fetch_events` (`python -m jobs.fetch_events`): split, dividend and earnings dates from Yahoo for every stock in the
+  list, into Postgres `market_data.corporate_events`. A stock added to the list today is synced and gets its events in
+  the same night.
+- Charts and tables adjust prices for splits and dividends when they read them (ADR-017), so nothing else has to be
+  recalculated.
+- Needs `POSTGRES_ENABLED=true` in `.env` and Postgres running; otherwise the step only logs.
+- The scheduler log shows `after_sync_start` / `after_sync_end` with the step's return code.
 
 ## Where things are
 

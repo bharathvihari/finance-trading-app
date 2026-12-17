@@ -10,8 +10,9 @@
 | Dashboard layout | react-grid-layout |
 | Backend API | FastAPI (Python 3.12) |
 | Auth | JWT — python-jose + passlib/bcrypt |
-| App database | PostgreSQL 18 |
-| Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API) |
+| App database | PostgreSQL 18 (users, portfolios, trade history from IBKR/eToro imports: ADR-018) |
+| Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API); also reads IBKR live positions (ADR-018) |
+| Broker trade history | IBKR Flex Web Service (XML) and eToro account statements (.xlsx), imported to Postgres (ADR-018) |
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
 | Live updates / cache | Redis 7 |
 | Async job queue | ARQ (Redis-backed, async Python) |
@@ -77,6 +78,13 @@ Physical components:
 - `apps/api/app/api/routes/` — auth, users, bars, dashboard, strategies
 - `apps/api/app/api/schemas/` — Pydantic response models (ChartSeries, etc.)
 - `apps/api/app/ws/manager.py` — WebSocket connection manager
+- `apps/api/app/lib/price_adjust.py` — split/dividend adjustment on read (ADR-017); events from
+  `app/lib/corporate_events.py` (Postgres, cached)
+- `apps/api/app/lib/universe.py` — instrument list from `config/nautilus_sync.yaml` with catalog ids
+- `apps/api/app/lib/market_stats.py`, `sync_health.py`, `portfolio_view.py`, `workspace_pages.py` — widget
+  calculations and HTML pages
+- `apps/api/app/lib/trade_ledger.py` — holdings, average cost, realized profit and day-by-day value from the trade
+  history (ADR-018); `trade_store.py` reads/writes the `trades` and `broker_positions` tables
 - `apps/api/app/api/routes/workspace.py` — FINOS Workspace data backend (widgets.json + widget endpoints, ADR-016);
   `apps/api/app/workspace_backend.py` runs it alone; chart library in `apps/api/app/static/vendor/lightweight-charts/`
 
@@ -139,6 +147,9 @@ Physical components:
 | GET | `/api/v1/portfolios/{id}/positions` | ✓ | List positions (`?open_only=true`) |
 | PATCH | `/api/v1/portfolios/{id}/positions/{pos_id}` | ✓ | Update / close position |
 | DELETE | `/api/v1/portfolios/{id}/positions/{pos_id}` | ✓ | Delete position |
+| POST | `/api/v1/portfolios/{id}/trades` | ✓ | Add a buy/sell typed in by hand (trade history, ADR-018) |
+| GET | `/api/v1/portfolios/{id}/trades` | ✓ | List trades (imported and typed in) |
+| DELETE | `/api/v1/portfolios/{id}/trades/{trade_id}` | ✓ | Delete a trade |
 | GET | `/api/v1/portfolios/{id}/overview` | ✓ | Live prices + unrealized P&L + performance metrics |
 | GET | `/api/v1/portfolios/{id}/curve` | ✓ | Equity curve as `list[ChartSeries]` with optional benchmark |
 
@@ -196,10 +207,21 @@ Physical components:
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/widgets.json` | Widgets offered to FINOS Workspace (currently `price_chart`) |
-| GET | `/apps.json` | Ready-made dashboards (none yet) |
+| GET | `/widgets.json` | Widgets offered to FINOS Workspace (the eight below) |
+| GET | `/apps.json` | Ready-made dashboard "Trading App": Markets, Portfolio, Data tabs |
 | GET | `/instrument_options` | Instrument drop-down: every stored daily series, e.g. `AAPL.NASDAQ` |
-| GET | `/price_chart` | HTML page (Lightweight Charts) for `instrument`, `period`, `overlays`, `volume`, `theme`; rows with `raw=true` |
+| GET | `/portfolio_options` | Portfolio drop-down: the signed-in user's portfolios (needs the key + `X-Workspace-User`) |
+| GET | `/price_chart` | Candles, averages, volume, split/dividend/earnings markers; `instrument`, `period`, `adjust`, `overlays`, `markers`, `volume` |
+| GET | `/comparison_chart` | Instruments indexed to 100 with total return, per-year growth, worst drop, volatility; `instruments`, `period`, `adjust`, `join` (carry / common) |
+| GET | `/market_overview` | Table of every instrument: close, 1D/1W/1M/3M/YTD/1Y change, from 52-week high, vs 200-day average; `group`, `adjust` |
+| GET | `/traded_options` | Stock drop-down: stocks in the signed-in user's trade history (`SYMBOL|EXCHANGE`) |
+| GET | `/portfolio_overview` | Signed-in user's holdings: value, P&L (unrealized, realized), today, weight, broker check; `portfolio` (needs the key + `X-Workspace-User`) |
+| GET | `/portfolio_history` | Value vs net money put in, day by day; money bought/sold per day; per-stock totals; `portfolio`, `period` |
+| GET | `/stock_trades` | One stock: price with B/S arrows, average cost, shares held, its trades; `stock`, `portfolio`, `period` |
+| GET | `/trades_table` | Every buy and sell with amount, fees, realized profit; `portfolio` |
+| GET | `/data_health` | Sync health per instrument (ok / check / stale / problem), last runs, events last fetched; `show` |
+
+Every widget answers `raw=true` with its rows. Prices are adjusted on read (ADR-017).
 
 ---
 
@@ -235,6 +257,10 @@ Logical responsibilities:
 
 Physical components:
 - `apps/trading/data_sync/scheduler.py` (nightly market data sync on Nautilus's `LiveClock`, 22:00 New York weekdays)
+  then the `after_sync` steps: `fetch_events` loads split/dividend/earnings dates for every stock (ADR-017);
+  optionally `import_ibkr` pulls the IBKR trade history and live positions (ADR-018)
+- `apps/workers/jobs/import_trades.py` + `jobs/brokers/` — IBKR Flex statement, IBKR live positions through
+  NautilusTrader's IB client, eToro statement → `trades` / `broker_positions` (ADR-018, `docs/portfolio-import.md`)
 - `apps/workers/jobs/` (`precompute_metrics.py`, `fetch_events.py`; read the instrument list from
   `config/nautilus_sync.yaml` and bars from the catalog)
 - `apps/workers/arq_worker.py` (ARQ worker: metrics daily 05:00 UTC, events Saturdays 06:00 UTC)

@@ -83,10 +83,32 @@ schedule:
   # If the scheduler starts after today's run time and today's run did not happen, run immediately
   run_on_start_if_missed: true
 
+after_sync:
+  # Run by the scheduler after every sync (also `scheduler --once`), whatever the sync's result.
+  # Fetches split, dividend and earnings dates for every stock in the list, so a stock added today
+  # gets them tonight; charts adjust prices for splits/dividends when they read them.
+  # Needs POSTGRES_ENABLED=true in .env and Postgres running.
+  fetch_events: true
+  # Also pull the IBKR trade history (Flex statement) and live positions (through NautilusTrader)
+  # for the portfolio widgets. Turn on after setting IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID and
+  # PORTFOLIO_OWNER_EMAIL in .env (docs/portfolio-import.md).
+  import_ibkr: false
+  timeout_minutes: 30
+
 logging:
   log_dir: data/logs
 
 universe:
+  # Stocks are grouped by the exchange that lists them, which is also how IBKR sells US market data
+  # (non-professional, about USD 1.50/month each; checked against Yahoo listings on 2026-12-17):
+  #   NASDAQ  -> "Nasdaq (Network C/UTP)"            Nasdaq-listed stocks and ETFs
+  #   NYSE    -> "NYSE (Network A/CTA)"              NYSE-listed stocks
+  #   ARCA    -> "NYSE American, BATS, ARCA, IEX and Regional Exchanges (Network B)"
+  #              most ETFs (SPY, VOO, GLD, ...) and NYSE American stocks. None in the list yet; to add some:
+  #     ARCA:
+  #       priority_symbols: [SPY]
+  #       symbols: []
+  # The group name is IB's primary exchange code, so a symbol in the wrong group is not found by IB.
   equities:
     NASDAQ:
       priority_symbols: [NVDA, AAPL, MSFT, AMZN, GOOGL, GOOG, AVGO, META, TSLA, WMT, ASML, MU, AMD, COST, NFLX, PLTR, INTC, CSCO, LRCX, AMAT, KLAC, LIN, TMUS, PEP, TXN, AMGN, ADI, ARM, GILD, SHOP, ISRG, APP, BKNG, PDD, HON, QCOM, PANW, WDC, STX, MRVL, SBUX, VRTX, INTU, CRWD, CEG, CMCSA, MAR, ADBE, MELI, SNPS, CDNS, ABNB, ADP, CSX, DASH, REGN, ORLY, MNST, MDLZ, ROST, AEP, MPWR, CTAS, WBD, PCAR, FTNT, BKR, MSTR, NXPI, FAST, FER, ADSK, EA, FANG, XEL, EXC, IDXX, PYPL, ODFL, DDOG, CCEP, MCHP, ALNY, TRI, TTWO, ROP, KDP, GEHC, PAYX, AXON, CPRT, WDAY, INSM, CHTR, CTSH, DXCM, VRSK, ZS, TEAM, CSGP]

@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     # When set, requests must send it in the X-Workspace-Key header.
     workspace_backend_key: str = ""
 
+    # --- Trade history import (ADR-018, docs/portfolio-import.md). Tokens are never logged. ---
+    ibkr_flex_token: str = ""
+    ibkr_flex_query_id: str = ""
+    # Trading App user the nightly IBKR import files trades under (same email as the FINOS sign-in).
+    portfolio_owner_email: str = ""
+
     @field_validator("nautilus_catalog_path", "nautilus_sync_config")
     @classmethod
     def _from_repo_root(cls, value: str) -> str:

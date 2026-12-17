@@ -158,6 +158,59 @@ class BarReader:
             .reset_index(drop=True)
         )
 
+    def read_bar_types(
+        self,
+        bar_types: list[str],
+        start_utc: datetime | None = None,
+    ) -> dict[str, pd.DataFrame]:
+        """Several bar types in one catalog query: {bar_type: timestamp/open/high/low/close/volume}."""
+        if not bar_types:
+            return {}
+        query_start = pd.Timestamp(start_utc) - pd.Timedelta(days=1) if start_utc else None
+        try:
+            bars = _catalog(self._catalog_path).bars(bar_types=list(bar_types), start=query_start)
+        except Exception as exc:   # one bad file must not take the API down
+            logger.warning("catalog bulk read failed (%s); reading one by one", exc)
+            return {bt: self.read_bar_type(bt, start_utc, None) for bt in bar_types}
+        columns: dict[str, dict[str, list]] = {}
+        for bar in bars:
+            col = columns.setdefault(str(bar.bar_type), {k: [] for k in
+                                     ("timestamp", "open", "high", "low", "close", "volume")})
+            col["timestamp"].append(bar.ts_event)
+            col["open"].append(bar.open.as_double())
+            col["high"].append(bar.high.as_double())
+            col["low"].append(bar.low.as_double())
+            col["close"].append(bar.close.as_double())
+            col["volume"].append(bar.volume.as_double())
+        out: dict[str, pd.DataFrame] = {}
+        for bt in bar_types:
+            col = columns.get(bt)
+            if not col:
+                out[bt] = pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+                continue
+            frame = pd.DataFrame(col)
+            frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True)
+            if start_utc is not None:
+                frame = frame[frame["timestamp"] >= pd.Timestamp(start_utc)]
+            out[bt] = (frame.drop_duplicates(subset=["timestamp"], keep="last")
+                       .sort_values("timestamp").reset_index(drop=True))
+        return out
+
+    def last_bar_dates(self) -> dict[str, pd.Timestamp]:
+        """Last stored trading date per bar type, from file intervals only (no data is read)."""
+        catalog = _catalog(self._catalog_path)
+        from nautilus_trader.model.data import Bar
+        out: dict[str, pd.Timestamp] = {}
+        for bt in self.stored_bar_types():
+            try:
+                intervals = catalog.get_intervals(Bar, bt)
+            except Exception:
+                continue
+            if intervals:
+                # File names use ts_init (end of the bar's day); the trading date is that day.
+                out[bt] = pd.Timestamp(max(end for _, end in intervals), tz="UTC").normalize()
+        return out
+
     def read(
         self,
         symbol: str,

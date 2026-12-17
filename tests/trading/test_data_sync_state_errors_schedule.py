@@ -84,3 +84,25 @@ def test_parse_head_timestamp_formats() -> None:
     assert parse_head_timestamp("19801212-14:30:00").date().isoformat() == "1980-12-12"
     assert parse_head_timestamp("19801212 14:30:00").date().isoformat() == "1980-12-12"
     assert parse_head_timestamp("") is None
+
+
+def test_after_sync_fetches_events_from_repo_root() -> None:
+    import os
+
+    from data_sync.config import AfterSyncConfig, SyncConfig
+    from data_sync.scheduler import after_sync_commands, after_sync_env
+
+    steps = after_sync_commands(SyncConfig())
+    assert [name for name, _ in steps] == ["fetch_events"]
+    assert steps[0][1][-2:] == ["-m", "jobs.fetch_events"]
+    assert after_sync_env()["PYTHONPATH"].split(os.pathsep)[0].replace("\\", "/").endswith("apps/workers")
+    assert after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(fetch_events=False))) == []
+
+
+def test_after_sync_ibkr_import_only_when_turned_on() -> None:
+    from data_sync.config import AfterSyncConfig, SyncConfig
+    from data_sync.scheduler import after_sync_commands
+
+    steps = after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(import_ibkr=True)))
+    assert [name for name, _ in steps] == ["fetch_events", "import_ibkr"]
+    assert steps[1][1][-3:] == ["-m", "jobs.import_trades", "ibkr"]

@@ -55,3 +55,48 @@ Entry format: see section 7 of `CLAUDE.md`.
   - Home laptop: Docker stacks.
   - The widget backend runs on the host (`app/workspace_backend.py`, port 5050), not in a container.
   - Steps: `docs/finos-workspace-setup.md`. Recorded in ADR-011's update.
+
+### [2026-12-17] Stored IBKR prices are already split-adjusted; adjust on read, and only where prices jump
+- **Context:** First dashboard batch: market overview, comparison chart, portfolio overview, data health, and split/dividend adjustment that also covers stocks added that same day.
+- **Challenge:**
+  - The docs said stored bars were "unadjusted". IBKR TRADES bars are in fact split-adjusted as of the download day.
+  - A split after the download leaves a price jump in the stored history. Applying every split blindly would adjust the earlier ones twice.
+  - Reads anchored on "today minus N days" returned nothing when the newest stored day was older (test data, sync gaps).
+  - The portfolio widget must not show one user's positions to another person on the same dashboard.
+- **Critical Analysis:**
+  - Rewriting the catalog on every split was rejected: re-downloads and new stocks would race with the rewrite, and history would be lost.
+  - Adjusting at read time keeps the stored data as downloaded. A split is applied only where the stored prices really jump by about the split ratio. Dividends use the total-return factor `1 - div / prev_close`.
+  - The events come from `market_data.corporate_events`. A nightly `after_sync` step (`jobs.fetch_events`) runs after the price sync, so a stock added that day is covered that same night.
+  - Portfolio: the FINOS proxy always sets the signed-in email (`X-Workspace-User`), but only the backend key proves the request came through the proxy. The widget therefore requires both, and filters by the user's id.
+- **Resolution/Evolution:**
+  - ADR-017 (adjust at read time). ADR-016 update: five widgets and the "Trading App" dashboard template.
+  - Read windows are anchored on the newest stored day.
+  - Exchange groups follow the IBKR data packages: NASDAQ = Network C, NYSE = Network A, ETFs/Arca = Network B. A Yahoo listing check put all 205 Nasdaq and 6 NYSE symbols in the right groups. There are no ETFs yet, and AGPXX is a money market fund.
+
+### [2026-12-17] Portfolios from the real trade history: IBKR + eToro imports
+- **Context:** The owner wanted the portfolio tab to show the value over time and every buy and sell per stock
+  (quantity and money per date), pulled from their IBKR account (using NautilusTrader where it fits) and from eToro
+  statements.
+- **Challenge:**
+  - The `positions` table (one row per lot) can't hold sells, partial sells or fees, so no history can be drawn.
+  - The IB API, which NautilusTrader wraps, gives current positions but executions for today only.
+  - eToro has no API for personal accounts.
+  - Trades are recorded as executed, while stored prices are on today's share basis after splits.
+- **Critical Analysis:**
+  - IBKR history comes from the Flex Web Service (statement XML, up to a year each; older years as saved files).
+    NautilusTrader's IB client supplies the current positions, kept as a check rather than summed.
+  - eToro comes from the account statement: Account Activity gives tickers and opens, Closed Positions gives closes.
+    Opens before the statement period are rebuilt from Closed Positions. Shorts, leverage and CFDs are skipped
+    (long-only history).
+  - Trades are put on today's share basis with the ADR-017 split events, so their values agree with the
+    split-adjusted closes.
+  - Average cost was chosen over FIFO: simpler, and what portfolio pages usually show. FIFO can be added if needed for
+    tax.
+  - Period windows count back from the last priced day (same lesson as the earlier read windows).
+- **Resolution/Evolution:**
+  - ADR-018: a `trades` table (re-imports skip trades already stored) and `broker_positions`.
+  - `trade_ledger.py` works out holdings, realized profit and the day-by-day value.
+  - Importer `jobs/import_trades.py`, and an optional nightly `after_sync.import_ibkr` step.
+  - Widgets: portfolio value over time, stock trades, trades table; the overview gains realized profit and a broker
+    check.
+  - The eToro parser follows eToro's published layout. It is to be checked against the owner's first real statement.

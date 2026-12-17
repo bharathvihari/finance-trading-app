@@ -12,6 +12,9 @@ Route structure:
     GET    /{id}/positions          list positions (open + closed)
     PATCH  /{id}/positions/{pos_id} update position (e.g. close it)
     DELETE /{id}/positions/{pos_id} delete position
+    POST   /{id}/trades             add a trade typed in by hand (trade history, ADR-018)
+    GET    /{id}/trades             list trades (imported and typed in)
+    DELETE /{id}/trades/{trade_id}  delete a trade
     GET    /{id}/overview           current prices + unrealized P&L + metrics
     GET    /{id}/curve              equity curve as ChartSeries list
 """
@@ -27,10 +30,12 @@ from app.api.schemas.bars import Bar, ChartSeries
 from app.api.schemas.portfolios import (
     CreatePortfolioRequest,
     CreatePositionRequest,
+    CreateTradeRequest,
     PortfolioOverviewResponse,
     PortfolioResponse,
     PositionResponse,
     PositionWithValue,
+    TradeResponse,
     UpdatePortfolioRequest,
     UpdatePositionRequest,
 )
@@ -346,6 +351,74 @@ def delete_position(
         cur.execute(
             "DELETE FROM positions WHERE id = %s AND portfolio_id = %s AND user_id = %s;",
             [position_id, portfolio_id, str(current_user.id)],
+        )
+
+
+# ---------------------------------------------------------------------------
+# Trades — the trade history the portfolio widgets are worked out from
+# ---------------------------------------------------------------------------
+
+_TRADE_COLUMNS = "id, source, external_id, symbol, exchange, side, quantity, price, fees, currency, traded_at, notes"
+
+
+def _row_to_trade(row: tuple) -> TradeResponse:
+    return TradeResponse(id=row[0], source=row[1], external_id=row[2], symbol=row[3], exchange=row[4],
+                         side=row[5], quantity=row[6], price=row[7], fees=row[8], currency=row[9],
+                         traded_at=row[10], notes=row[11])
+
+
+@router.post("/{portfolio_id}/trades", response_model=TradeResponse, status_code=status.HTTP_201_CREATED)
+def add_trade(
+    portfolio_id: str,
+    body: CreateTradeRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    conn=Depends(get_db),
+) -> TradeResponse:
+    """Add a buy or sell typed in by hand (imported trades come from jobs/import_trades.py)."""
+    _get_portfolio_or_404(conn, portfolio_id, str(current_user.id))
+    trade_id = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            INSERT INTO trades (id, portfolio_id, user_id, source, external_id, symbol, exchange, side,
+                                quantity, price, fees, currency, traded_at, notes)
+            VALUES (%s, %s, %s, 'manual', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING {_TRADE_COLUMNS};
+            """,
+            [trade_id, portfolio_id, str(current_user.id), trade_id, body.symbol.upper(), body.exchange.upper(),
+             body.side, body.quantity, body.price, body.fees, body.currency.upper(), body.traded_at, body.notes],
+        )
+        return _row_to_trade(cur.fetchone())
+
+
+@router.get("/{portfolio_id}/trades", response_model=list[TradeResponse])
+def list_trades(
+    portfolio_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+    conn=Depends(get_db),
+) -> list[TradeResponse]:
+    _get_portfolio_or_404(conn, portfolio_id, str(current_user.id))
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {_TRADE_COLUMNS} FROM trades WHERE portfolio_id = %s AND user_id = %s "
+            "ORDER BY traded_at, external_id;",
+            [portfolio_id, str(current_user.id)],
+        )
+        return [_row_to_trade(r) for r in cur.fetchall()]
+
+
+@router.delete("/{portfolio_id}/trades/{trade_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+def delete_trade(
+    portfolio_id: str,
+    trade_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+    conn=Depends(get_db),
+) -> None:
+    _get_portfolio_or_404(conn, portfolio_id, str(current_user.id))
+    with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM trades WHERE id = %s AND portfolio_id = %s AND user_id = %s;",
+            [trade_id, portfolio_id, str(current_user.id)],
         )
 
 

@@ -92,6 +92,14 @@ Start-ScheduledTask -TaskName FinanceTradingApp-NautilusDailySync
 
 IB Gateway must be running and logged in at the scheduled time.
 
+After every sync the scheduler runs the `after_sync` steps (config `after_sync`): `fetch_events` loads split, dividend
+and earnings dates for every stock into Postgres, so a newly added stock gets them the same night. It needs
+`POSTGRES_ENABLED=true` in `.env` and Postgres running (`docker compose up -d postgres` in `infra/`). To run it by hand:
+
+```powershell
+$env:PYTHONPATH = "apps\workers"; .venv\Scripts\python -m jobs.fetch_events     # from the repo root
+```
+
 ## Tests
 
 ```powershell

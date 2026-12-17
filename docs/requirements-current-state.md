@@ -15,8 +15,13 @@ Build a personal-first finance trading platform that can scale to multi-user usa
 - Runbook: `docs/data-sync/runbook.md`; loop explainer: `docs/data-sync/how-it-works.md`.
 - The API (`apps/api/app/lib/bar_reader.py`) and the worker jobs read bars from the catalog. The earlier Client
   Portal Gateway pipeline and its Postgres/Parquet/DuckDB store were removed on 2026-12-17.
-- Pending: split/dividend adjustment at read time (bars are stored unadjusted; splits and dividends are in
-  Postgres `market_data.corporate_events`, filled weekly from Yahoo by `apps/workers/jobs/fetch_events.py`).
+- Split/dividend adjustment at read time (ADR-017, `apps/api/app/lib/price_adjust.py`). IB's TRADES bars are already
+  split-adjusted as of their download; a split after the download leaves a jump in the stored data, which is adjusted
+  where the prices really jump by the split ratio. Dividends (never in TRADES bars) are applied for total-return views.
+  Events come from Postgres `market_data.corporate_events`, fetched from Yahoo after every nightly sync
+  (`after_sync.fetch_events`) and weekly by the ARQ worker.
+- Stock list grouped by listing exchange = IBKR market-data package: NASDAQ (Network C), NYSE (Network A); ETFs would
+  go in an `ARCA` group (Network B).
 - Later: other bar sizes (1-hour, 4-hour) by adding bar specs to the sync; the API already maps `1h`/`4h`
   to `1-HOUR-LAST`/`4-HOUR-LAST`. IB limits how far back intraday history goes.
 
@@ -27,6 +32,14 @@ Build a personal-first finance trading platform that can scale to multi-user usa
 - Drag-and-drop widget layout on web dashboards.
 - Internet-accessible dashboard app.
 - 5-year curves and comparative asset/index views.
+- Built for FINOS Workspace (ADR-016): price chart, comparison chart, market overview table, portfolio overview
+  table, data health table (`apps/api/app/api/routes/workspace.py`, setup `docs/finos-workspace-setup.md`).
+- Portfolio from the real trade history (ADR-018, `docs/portfolio-import.md`):
+  - IBKR trades from Flex statements and live positions through NautilusTrader; eToro trades from the account
+    statement the owner downloads;
+  - widgets: portfolio value over time vs money put in, each stock's buys/sells on its chart (quantity and amount per
+    date), and a list of all trades;
+  - pending: cash dividends and deposits in the profit figures; eToro parser to be checked on the owner's first file.
 
 ## 4. Trading Requirements (Partially Implemented / Pending Execution Layer)
 - Historical data from IBKR flows through NautilusTrader (IB Gateway, socket API) into the Nautilus catalog,

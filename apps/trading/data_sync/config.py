@@ -93,6 +93,21 @@ class ScheduleConfig(BaseModel):
         return int(self.time.split(":")[1])
 
 
+class AfterSyncConfig(BaseModel):
+    # Steps the scheduler runs after every sync, in their own subprocess, whatever the sync's result
+    # (a partly failed sync still stores most stocks, including any newly added ones).
+    # fetch_events: split, dividend and earnings dates from Yahoo for every stock in the list, into
+    # Postgres market_data.corporate_events (apps/workers/jobs/fetch_events.py). Charts adjust prices
+    # for splits/dividends when they read them, so a stock added today is adjusted as soon as its
+    # events are in. Needs POSTGRES_ENABLED=true and Postgres running; otherwise the step only logs.
+    fetch_events: bool = True
+    # import_ibkr: the IBKR trade history (Flex statement) and live positions (through NautilusTrader)
+    # into Postgres for the portfolio widgets (apps/workers/jobs/import_trades.py, ADR-018). Needs
+    # IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID and PORTFOLIO_OWNER_EMAIL in .env. Off until those are set.
+    import_ibkr: bool = False
+    timeout_minutes: int = Field(default=30, ge=1)
+
+
 class LoggingConfig(BaseModel):
     log_dir: str = "data/logs"
 
@@ -126,6 +141,7 @@ class SyncConfig(BaseModel):
     topup: TopUpConfig = Field(default_factory=TopUpConfig)
     gaps: GapsConfig = Field(default_factory=GapsConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    after_sync: AfterSyncConfig = Field(default_factory=AfterSyncConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
 

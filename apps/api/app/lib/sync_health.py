@@ -1,0 +1,121 @@
+"""
+Health of the price sync, for the data health widget.
+
+Joins three sources by catalog id (e.g. "AAPL.NASDAQ"):
+  - the instrument list: config/nautilus_sync.yaml (app.lib.universe);
+  - what is stored: the catalog's file intervals (no bar data is read);
+  - what the sync remembers: data/nautilus_catalog/sync_state.json
+    (unresolved symbols, overlap mismatches, IB-missing days, Yahoo-filled days, errors, run times).
+
+Status per instrument, worst first:
+  problem  - not available at IB, nothing stored, or the last run failed for it
+  stale    - last stored day is older than the last trading day the nightly sync should have stored
+  check    - stored and current, but a flag needs a look (overlap mismatch, blank days)
+  ok
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from app.lib.universe import Instrument
+
+NEW_YORK = ZoneInfo("America/New_York")
+STATUS_ORDER = {"problem": 0, "stale": 1, "check": 2, "ok": 3}
+
+
+def load_sync_state(catalog_path: str) -> dict:
+    path = Path(catalog_path) / "sync_state.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        return {}
+
+
+def expected_last_session(now_utc: datetime, sync_hour_ny: int = 22) -> pd.Timestamp:
+    """The latest US trading day whose bar the nightly sync should have stored by `now_utc`.
+
+    A session's bar is expected once New York time has passed the sync hour (+1h margin)
+    on that day. Uses the NYSE calendar from `exchange_calendars` when installed,
+    otherwise weekdays only.
+    """
+    ny = now_utc.astimezone(NEW_YORK)
+    cutoff = ny.date() if ny.hour >= sync_hour_ny + 1 else (ny - timedelta(days=1)).date()
+    try:
+        import exchange_calendars as xcals
+        cal = xcals.get_calendar("XNYS")
+        sessions = cal.sessions_in_range(pd.Timestamp(cutoff) - pd.Timedelta(days=14), pd.Timestamp(cutoff))
+        if len(sessions):
+            return pd.Timestamp(sessions[-1]).tz_localize(None).normalize()
+    except Exception:
+        pass
+    day = pd.Timestamp(cutoff)
+    while day.weekday() >= 5:
+        day -= pd.Timedelta(days=1)
+    return day.normalize()
+
+
+def health_rows(universe: list[Instrument], last_dates: dict[str, pd.Timestamp], state: dict,
+                expected: pd.Timestamp, bar_suffix: str) -> list[dict]:
+    instruments_state = state.get("instruments") or {}
+    rows = []
+    for item in universe:
+        st = instruments_state.get(item.id) or {}
+        last = last_dates.get(item.id + bar_suffix)
+        last_day = last.tz_localize(None).normalize() if last is not None and last.tzinfo else last
+        notes: list[str] = []
+        status = "ok"
+        if st.get("unresolved"):
+            status = "problem"
+            notes.append("not available at IB" + (f": {st['unresolved_reason']}" if st.get("unresolved_reason") else ""))
+        elif last_day is None:
+            status = "problem"
+            notes.append("nothing stored yet")
+        elif last_day < expected:
+            status = "stale"
+            notes.append(f"{len(pd.bdate_range(last_day + pd.Timedelta(days=1), expected))} trading day(s) behind")
+        if st.get("last_error"):
+            status = "problem" if status == "ok" else status
+            notes.append(f"last error: {st['last_error']}")
+        if st.get("overlap_mismatch"):
+            notes.append(f"overlap mismatch {str(st.get('overlap_mismatch_utc') or '')[:10]}: "
+                         "stored days differ from IB (often a split); re-download this stock")
+            status = "check" if status == "ok" else status
+        if st.get("blank_days"):
+            notes.append(f"{len(st['blank_days'])} day(s) left blank")
+            status = "check" if status == "ok" else status
+        rows.append({
+            "instrument": item.id,
+            "label": item.label,
+            "exchange": item.exchange,
+            "priority": item.priority,
+            "status": status,
+            "last_bar": last_day.strftime("%Y-%m-%d") if last_day is not None else None,
+            "history_complete": bool(st.get("history_complete")),
+            "ib_missing_days": len(st.get("ib_missing_days") or []),
+            "yahoo_filled_days": len(st.get("yahoo_filled_days") or []),
+            "notes": "; ".join(notes),
+        })
+    rows.sort(key=lambda r: (STATUS_ORDER[r["status"]], not r["priority"], r["instrument"]))
+    return rows
+
+
+def run_summary(state: dict) -> list[dict]:
+    out = []
+    for mode, run in (state.get("runs") or {}).items():
+        out.append({
+            "mode": mode,
+            "last_status": run.get("last_status"),
+            "last_run_utc": run.get("last_run_utc"),
+            "last_success_utc": run.get("last_success_utc"),
+            "errors": len((run.get("last_summary") or {}).get("errors") or []),
+        })
+    return out
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
