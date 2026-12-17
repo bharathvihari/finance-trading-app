@@ -111,11 +111,14 @@ universe:
   # The group name is IB's primary exchange code, so a symbol in the wrong group is not found by IB.
   equities:
     NASDAQ:
-      priority_symbols: [NVDA, AAPL, MSFT, AMZN, GOOGL, GOOG, AVGO, META, TSLA, WMT, ASML, MU, AMD, COST, NFLX, PLTR, INTC, CSCO, LRCX, AMAT, KLAC, LIN, TMUS, PEP, TXN, AMGN, ADI, ARM, GILD, SHOP, ISRG, APP, BKNG, PDD, HON, QCOM, PANW, WDC, STX, MRVL, SBUX, VRTX, INTU, CRWD, CEG, CMCSA, MAR, ADBE, MELI, SNPS, CDNS, ABNB, ADP, CSX, DASH, REGN, ORLY, MNST, MDLZ, ROST, AEP, MPWR, CTAS, WBD, PCAR, FTNT, BKR, MSTR, NXPI, FAST, FER, ADSK, EA, FANG, XEL, EXC, IDXX, PYPL, ODFL, DDOG, CCEP, MCHP, ALNY, TRI, TTWO, ROP, KDP, GEHC, PAYX, AXON, CPRT, WDAY, INSM, CHTR, CTSH, DXCM, VRSK, ZS, TEAM, CSGP]
+      priority_symbols: [QQQ, NVDA, AAPL, MSFT, AMZN, GOOGL, GOOG, AVGO, META, TSLA, WMT, ASML, MU, AMD, COST, NFLX, PLTR, INTC, CSCO, LRCX, AMAT, KLAC, LIN, TMUS, PEP, TXN, AMGN, ADI, ARM, GILD, SHOP, ISRG, APP, BKNG, PDD, HON, QCOM, PANW, WDC, STX, MRVL, SBUX, VRTX, INTU, CRWD, CEG, CMCSA, MAR, ADBE, MELI, SNPS, CDNS, ABNB, ADP, CSX, DASH, REGN, ORLY, MNST, MDLZ, ROST, AEP, MPWR, CTAS, WBD, PCAR, FTNT, BKR, MSTR, NXPI, FAST, FER, ADSK, EA, FANG, XEL, EXC, IDXX, PYPL, ODFL, DDOG, CCEP, MCHP, ALNY, TRI, TTWO, ROP, KDP, GEHC, PAYX, AXON, CPRT, WDAY, INSM, CHTR, CTSH, DXCM, VRSK, ZS, TEAM, CSGP]
       symbols: [SNDK, LITE, TER, EBAY, CRWV, ESLT, NBIS, FISV, UAL, KMB, 'ON', EXPE, GFS, FLEX, ALAB, NTRA, RVMD, STLD, CASY, CRDO, FTAI, BIIB, UTHR, VRSN, ULTA, ASTS, ARGX, TSCO, WWD, ZM, JBHT, EXE, RGLD, CHRW, MDB, RPRX, ROIV, RIVN, DLTR, MTSI, NTAP, ILMN, FSLR, FWONK, SMMT, INCY, EVRG, AFRM, LULU, LNT, FFIV, SSNC, CDW, SMCI, TLN, GRAB, PTC, NXT, TRMB, IREN, NDSN, JD, ASND, BBIO, LOGI, MEDP, CHKP, PODD, LECO, AKAM, BIDU, COO, TCOM, NBIX, RYAAY, FOX, KTOS, FOXA, PSKY, IONS, DPZ, OKTA, GEN, MDGL, GH, SNY, BNTX, ZBRA, WYNN, DKNG, NTNX, TTD, TEM, NWSA, AVAV, ICLR, DOCU, Z, HTHT, LLYVK, NWS, LLYVA, ZG, FWONA, AGPXX]
     NYSE:
       priority_symbols: [BRK.B, JPM, KHC, AZN]   # KHC moved from NASDAQ (IB lists it on NYSE); AZN from the work-machine list, NYSE at IB
       symbols: [V, KO]
+    ARCA:
+      # Main US ETF (S&P 500). QQQ (Nasdaq-100) is in the NASDAQ group because Nasdaq lists it.
+      priority_symbols: [SPY]
   # Daily bars only. Adding a symbol here: the next sync run downloads its full history.
   # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
   # AGPXX is a money market fund. They stay listed and are reported as unresolved.

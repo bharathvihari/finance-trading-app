@@ -11,6 +11,7 @@ from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 from app.api.routes import workspace
+from app.lib import live_prices as lp
 from app.lib.bar_reader import BarReader
 from app.lib.corporate_events import rows_to_snapshot
 from app.lib.universe import load_universe
@@ -70,6 +71,24 @@ def events():
     ])
 
 
+class FakeLive:
+    """Stands in for IBKR/Yahoo: returns the prices a test sets, records what was asked."""
+
+    def __init__(self) -> None:
+        self.prices: dict[str, lp.LivePrice] = {}
+        self.asked: list[list[str]] = []
+
+    def get(self, quotes):
+        ids = [q.id for q in quotes]
+        self.asked.append(ids)
+        return {i: self.prices[i] for i in ids if i in self.prices}
+
+
+def live_price(price: float, day: str, source: str = "IBKR") -> lp.LivePrice:
+    stamp = pd.Timestamp(day + " 15:30", tz="America/New_York")
+    return lp.LivePrice(price, stamp.tz_convert("UTC").to_pydatetime(), pd.Timestamp(day), source)
+
+
 @pytest.fixture()
 def client(catalog_path, sync_config, events, monkeypatch: pytest.MonkeyPatch):
     reader = BarReader(str(catalog_path))
@@ -80,13 +99,18 @@ def client(catalog_path, sync_config, events, monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[workspace.get_events] = lambda: events
     app.dependency_overrides[workspace.get_universe] = lambda: load_universe(str(sync_config))
     app.dependency_overrides[workspace.get_pg] = lambda: None
-    yield TestClient(app)
+    live, session = FakeLive(), {"now": (pd.Timestamp("2024-02-05"), False)}   # MSFT's last stored day
+    app.dependency_overrides[workspace.get_live_prices] = lambda: live
+    app.dependency_overrides[workspace.get_session] = lambda: session["now"]
+    test_client = TestClient(app)
+    test_client.live, test_client.session = live, session
+    yield test_client
     app.dependency_overrides.clear()
 
 
 def test_widgets_and_apps_json(client: TestClient) -> None:
     widgets = client.get("/widgets.json").json()
-    assert set(widgets) == {"price_chart", "comparison_chart", "market_overview", "portfolio_overview",
+    assert set(widgets) == {"market_snapshot", "price_chart", "comparison_chart", "market_overview", "portfolio_overview",
                             "portfolio_history", "stock_trades", "trades_table", "data_health"}
     assert all(w["type"] == "html" and w["raw"] for w in widgets.values())
     apps = client.get("/apps.json").json()
@@ -287,3 +311,63 @@ def test_unknown_instrument_bad_params_preflight_and_key(client: TestClient, mon
     monkeypatch.setattr(workspace.settings, "workspace_backend_key", "s3cret")
     assert client.get("/widgets.json").status_code == 401
     assert client.get("/widgets.json", headers={"X-Workspace-Key": "s3cret"}).status_code == 200
+
+
+def test_market_snapshot_chart_and_high_table(client: TestClient) -> None:
+    widgets = client.get("/widgets.json").json()
+    assert "market_snapshot" in widgets
+    markets = client.get("/apps.json").json()[0]["tabs"]["markets"]["layout"]
+    assert markets[0]["i"] == "market_snapshot" and markets[0]["y"] == 0
+
+    rows = client.get("/market_snapshot", params={"instruments": "AAPL.NASDAQ,MSFT.NASDAQ,SPY.ARCA",
+                                                  "raw": "true"}).json()
+    assert [r["id"] for r in rows] == ["AAPL.NASDAQ", "MSFT.NASDAQ"]   # SPY is not stored in the test catalog
+    msft = rows[1]
+    # MSFT rises every day in the fixture, so its last close is the high of every window.
+    assert msft["from_52w_high"] == 0.0 and msft["from_1w_high"] == 0.0
+    assert set(msft) >= {"from_52w_high", "from_3m_high", "from_1m_high", "from_1w_high", "52w_high_date"}
+    assert set(msft) >= {"from_52w_low", "from_3m_low", "from_1m_low", "from_1w_low", "52w_low_date"}
+    assert msft["from_52w_low"] > 0
+
+    page = client.get("/market_snapshot", params={"instruments": "AAPL.NASDAQ,MSFT.NASDAQ,SPY.ARCA",
+                                                  "period": "3M"})
+    assert page.status_code == 200
+    # Two rows per instrument: High (red) then Low (green).
+    assert '<td class="side">High</td>' in page.text and '<td class="side">Low</td>' in page.text
+    assert "Not in the price catalog yet: SPY.ARCA" in page.text
+    assert widgets["market_snapshot"]["refetchInterval"] == 15 * 60 * 1000
+    # Removing an instrument removes it from both the chart and the table.
+    one = client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ", "raw": "true"}).json()
+    assert [r["id"] for r in one] == ["MSFT.NASDAQ"]
+
+
+def test_market_snapshot_counts_todays_live_price(client: TestClient) -> None:
+    # MSFT's last stored close is 325.40 on 2024-02-05; the market is open on 2024-02-06.
+    client.session["now"] = (pd.Timestamp("2024-02-06"), True)
+    client.live.prices["MSFT.NASDAQ"] = live_price(330.0, "2024-02-06")
+    row = client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ", "raw": "true"}).json()[0]
+    assert row["live"] is True and row["price_source"] == "IBKR" and row["price_time"] == "15:30 ET"
+    assert row["last_close"] == 330.0 and row["last_date"] == "2024-02-06"
+    assert row["from_1w_high"] == 0.0 and row["from_52w_high"] == 0.0     # today's price is the new high
+    assert row["from_1w_low"] > 0
+
+    # A drop below every recent close makes it the low instead: Low 0%, High negative.
+    client.live.prices["MSFT.NASDAQ"] = live_price(300.0, "2024-02-06", "Yahoo")
+    row = client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ", "raw": "true"}).json()[0]
+    assert row["from_1w_low"] == 0.0 and row["from_1w_high"] < 0 and row["price_source"] == "Yahoo"
+
+    page = client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ"}).text
+    assert "Market open: today" in page and "refreshed every 15 minutes" in page
+
+
+def test_market_snapshot_ignores_stale_or_unneeded_live_prices(client: TestClient) -> None:
+    client.session["now"] = (pd.Timestamp("2024-02-06"), True)
+    client.live.prices["MSFT.NASDAQ"] = live_price(330.0, "2024-02-05")    # yesterday's price: not used
+    row = client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ", "raw": "true"}).json()[0]
+    assert row["live"] is False and row["last_date"] == "2024-02-05"
+
+    # Up to date already (session = last stored day): no live price is asked for.
+    client.session["now"] = (pd.Timestamp("2024-02-05"), False)
+    client.live.asked.clear()
+    client.get("/market_snapshot", params={"instruments": "MSFT.NASDAQ", "raw": "true"})
+    assert client.live.asked == []

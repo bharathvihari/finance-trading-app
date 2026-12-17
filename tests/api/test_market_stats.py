@@ -45,3 +45,37 @@ def test_overview_row() -> None:
     assert row["from_52w_high"] == 0.0                              # rising series: at its high
     assert row["vs_sma200"] > 0
     assert ms.overview_row(pd.Series(dtype=float))["last_close"] is None
+
+
+def test_high_distances_per_window() -> None:
+    days = pd.bdate_range("2024-01-01", "2024-12-31")
+    closes = pd.Series(100.0, index=days)
+    closes[pd.Timestamp("2024-03-15")] = 150.0   # 52-week high, older than 3 months
+    closes[pd.Timestamp("2024-11-04")] = 125.0   # 3-month high
+    closes[pd.Timestamp("2024-12-16")] = 110.0   # 1-month high
+    closes[pd.Timestamp("2024-12-27")] = 105.0   # 1-week high
+    closes[pd.Timestamp("2024-12-31")] = 100.0
+    row = ms.high_low_distances(closes)
+    assert row["last_close"] == 100.0 and row["last_date"] == "2024-12-31"
+    assert row["52w_high"] == 150.0 and row["52w_high_date"] == "2024-03-15"
+    assert row["from_52w_high"] == round((100 / 150 - 1) * 100, 2)
+    assert row["3m_high"] == 125.0 and row["from_3m_high"] == -20.0
+    assert row["1m_high"] == 110.0 and row["from_1m_high"] == round((100 / 110 - 1) * 100, 2)
+    assert row["1w_high"] == 105.0 and row["1w_high_date"] == "2024-12-27"
+
+
+def test_high_distances_new_high_and_empty() -> None:
+    closes = pd.Series([10.0, 11.0, 12.0], index=pd.bdate_range("2024-06-03", periods=3))
+    row = ms.high_low_distances(closes)
+    assert row["from_52w_high"] == 0.0 and row["from_1w_high"] == 0.0
+    assert ms.high_low_distances(pd.Series(dtype=float))["last_close"] is None
+
+
+def test_low_distances() -> None:
+    days = pd.bdate_range("2024-01-01", "2024-12-31")
+    closes = pd.Series(100.0, index=days)
+    closes[pd.Timestamp("2024-02-15")] = 50.0    # 52-week low
+    closes[pd.Timestamp("2024-12-26")] = 80.0    # 1-week (and 1-month, 3-month) low
+    row = ms.high_low_distances(closes)
+    assert row["52w_low"] == 50.0 and row["from_52w_low"] == 100.0
+    assert row["1w_low"] == 80.0 and row["1w_low_date"] == "2024-12-26" and row["from_1w_low"] == 25.0

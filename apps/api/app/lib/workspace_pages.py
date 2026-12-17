@@ -216,6 +216,126 @@ _COMPARE_PAGE = """<!doctype html>
 </script></body></html>
 """
 
+def snapshot_page(title: str, series: list[dict], rows: list[dict], note: str, theme: str) -> str:
+    """Rebased lines on the left; next to them one row per line with its distance from recent highs.
+
+    series: [{id, label, color, points: [{time, value}]}]
+    rows:   [{id, label, color, last_close, last_date, from_52w_high, 52w_high, 52w_high_date, ...}]
+    """
+    return _fill(_SNAPSHOT_PAGE, theme, title,
+                 {"title": title, "series": series, "rows": rows, "note": note}, library=True)
+
+
+_SNAPSHOT_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>__TITLE__</title>
+<style>""" + _BASE_CSS + """
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  #main { flex: 1 1 auto; display: flex; min-height: 0; }
+  #chart { position: relative; flex: 1 1 55%; min-width: 260px; }
+  #side { flex: 1 1 48%; max-width: 760px; overflow: auto; padding: 4px 8px 0 6px;
+          border-left: 1px solid __GRID__; }
+  @media (max-width: 760px) { #main { flex-direction: column; } #side { max-width: none; border-left: 0; }
+                              #chart { min-height: 220px; } }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 4px 5px; text-align: right; white-space: nowrap; border-bottom: 1px solid __GRID__; }
+  th { color: __MUTED__; font-weight: 500; position: sticky; top: 0; background: __BG__; z-index: 1; }
+  th:first-child, td:first-child { text-align: left; }
+  tbody.stk { cursor: pointer; }
+  tbody.stk tr.hi td { border-bottom: 0; padding-bottom: 1px; }
+  tbody.stk tr.lo td { padding-top: 1px; }
+  tbody.stk:hover td { background: __CARD__; }
+  tbody.off td { opacity: 0.4; }
+  td.side { color: __MUTED__; text-align: left; padding-left: 10px; border-left: 1px solid __GRID__; }
+  td.name, td.price { vertical-align: middle; }
+  .when { display: block; font-size: 10px; color: __MUTED__; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px;
+        vertical-align: -1px; }
+  #legend { position: absolute; top: 6px; left: 10px; z-index: 3; pointer-events: none; }
+  #foot { flex: 0 0 auto; padding: 3px 10px 4px; }
+</style></head>
+<body>
+<div id="main"><div id="chart"><div id="legend"></div></div><div id="side"></div></div>
+<div id="foot" class="note"></div>
+<script>__LIBRARY__</script>
+<script>
+(function () {
+  var D = __DATA__;
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); }
+  document.getElementById("foot").textContent = D.note || "";
+  if (!D.series.length || !D.series[0].points.length) {
+    var e = document.createElement("div"); e.id = "empty";
+    e.textContent = "Choose instruments that have daily bars in the price catalog.";
+    document.body.appendChild(e); return;
+  }
+  var LC = window.LightweightCharts;
+  function signed(v, d) { return (v > 0 ? "+" : v < 0 ? "\u2212" : "") + Math.abs(v).toFixed(d) + "%"; }
+  var chart = LC.createChart(document.getElementById("chart"), { autoSize: true,
+    localization: { priceFormatter: function (v) { return signed(v, 1); } },
+    layout: { background: { type: "solid", color: D.colors.bg }, textColor: D.colors.fg },
+    grid: { vertLines: { color: D.colors.grid }, horzLines: { color: D.colors.grid } },
+    rightPriceScale: { borderVisible: false }, timeScale: { borderVisible: false } });
+  // The server sends each line rebased to 100; the axis shows the change from the first day in %.
+  var lines = {};
+  D.series.forEach(function (s, n) {
+    s.pts = s.points.map(function (p) { return { time: p.time, value: p.value - 100 }; });
+    var line = chart.addSeries(LC.LineSeries, { color: s.color, lineWidth: 2, priceLineVisible: false,
+      title: s.label });
+    line.setData(s.pts);
+    if (n === 0) line.createPriceLine({ price: 0, color: D.colors.muted, lineWidth: 1, lineStyle: 2,
+                                        axisLabelVisible: true, title: "" });
+    lines[s.id] = { s: s, line: line, on: true };
+  });
+  chart.timeScale().fitContent();
+  var legend = document.getElementById("legend");
+  function showLegend(p) {
+    legend.innerHTML = '<span class="muted">' + (p && p.time ? p.time : "Change since " + D.series[0].pts[0].time) + "</span>" +
+      D.series.filter(function (s) { return lines[s.id].on; }).map(function (s) {
+        var m = lines[s.id], d = p && p.seriesData ? p.seriesData.get(m.line) : null;
+        var v = d ? d.value : s.pts[s.pts.length - 1].value;
+        return '<br><span style="color:' + s.color + '">' + esc(s.label) + " " + signed(v, 1) + "</span>";
+      }).join("");
+  }
+  showLegend(null);
+  chart.subscribeCrosshairMove(showLegend);
+  var WIN = ["52w", "3m", "1m", "1w"], HEAD = ["52W", "3M", "1M", "1W"];
+  // Row 1: % below each window's highest close (red). Row 2: % above its lowest close (green).
+  function pct(r, key, side) {
+    var v = r["from_" + key + "_" + side];
+    if (v == null) return '<td class="muted">-</td>';
+    var tip = (side === "high" ? "High " : "Low ") + Number(r[key + "_" + side]).toFixed(2) + " on " +
+      r[key + "_" + side + "_date"];
+    var at = Math.abs(v) < 0.005;
+    return '<td title="' + esc(tip) + '" style="color:' + (side === "high" ? D.down : D.up) + '">' +
+      (at ? "0.00" : (v > 0 ? "+" : "\u2212") + Math.abs(v).toFixed(2)) + "%</td>";
+  }
+  function cells(r, side) { return WIN.map(function (k) { return pct(r, k, side); }).join(""); }
+  function price(r) {
+    if (r.last_close == null) return "-";
+    var p = Number(r.last_close).toFixed(2);
+    if (!r.live) return p + '<span class="when">' + esc(r.last_date || "") + "</span>";
+    return '<span title="' + esc("Latest trade " + r.price_time + " from " + r.price_source) + '">' + p +
+      '*</span><span class="when">' + esc(r.price_time) + "</span>";
+  }
+  document.getElementById("side").innerHTML = "<table><thead><tr><th>Instrument</th><th>Price</th><th></th>" +
+    HEAD.map(function (h) { return "<th>" + h + "</th>"; }).join("") + "</tr></thead>" +
+    D.rows.map(function (r) {
+      var color = lines[r.id] ? lines[r.id].s.color : D.colors.muted;
+      return '<tbody class="stk" data-id="' + esc(r.id) + '" title="Click to hide or show this line">' +
+        '<tr class="hi"><td class="name" rowspan="2"><span class="sw" style="background:' + color + '"></span>' +
+        esc(r.label) + '</td><td class="price" rowspan="2">' + price(r) + '</td><td class="side">High</td>' +
+        cells(r, "high") + '</tr><tr class="lo"><td class="side">Low</td>' + cells(r, "low") + "</tr></tbody>";
+    }).join("") + "</table>";
+  Array.prototype.forEach.call(document.querySelectorAll("tbody.stk"), function (tb) {
+    tb.onclick = function () {
+      var m = lines[tb.getAttribute("data-id")]; if (!m) return;
+      m.on = !m.on; m.line.applyOptions({ visible: m.on });
+      tb.classList.toggle("off", !m.on); showLegend(null);
+    };
+  });
+})();
+</script></body></html>
+"""
+
 _TABLE_JS = """
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
   function num(x, d) { return Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }); }

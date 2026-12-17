@@ -100,3 +100,16 @@ Entry format: see section 7 of `CLAUDE.md`.
   - Widgets: portfolio value over time, stock trades, trades table; the overview gains realized profit and a broker
     check.
   - The eToro parser follows eToro's published layout. It is to be checked against the owner's first real statement.
+
+### [2026-12-17] Running the dashboard stack on Windows for the first time
+- **Context:** First real start of FINOS Workspace and the app's Postgres in Docker on the home laptop (WSL2 and Docker
+  Desktop installed the same day).
+- **Challenge:** Four failures in a row: the FINOS `.env` file list split on `;` under Windows; the FINOS env script
+  crashed on Windows' default text encoding; the app's Postgres container restarted forever; the corporate events job
+  wrote to the wrong database and then failed on duplicate rows.
+- **Critical Analysis:** The Postgres loop came from the 18+ image's new data layout, not from our data. The "wrong
+  database" was a separate PostgreSQL Windows service already on port 5432 that silently took the connections. Stopping
+  that service would have meant changing a system service; publishing Docker Postgres on another port was reversible
+  and local to this laptop.
+- **Resolution/Evolution:** `COMPOSE_PATH_SEPARATOR=:`, `python -X utf8`, Postgres volume at `/var/lib/postgresql`,
+  `POSTGRES_HOST_PORT` (5433 here), duplicate events dropped before the upsert. The setup guide now covers all four.

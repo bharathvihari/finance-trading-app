@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.core.config import settings
+from app.lib import live_prices as lp
 from app.lib import market_stats as ms
 from app.lib import portfolio_view as pv
 from app.lib import sync_health as sh
@@ -53,13 +54,19 @@ from app.lib.indicators import ema, sma
 from app.lib.price_adjust import MODES as ADJUST_MODES, adjust
 from app.lib.universe import Instrument, catalog_base, instrument_label, load_universe
 from app.lib.workspace_pages import (DOWN, LINE_COLORS, UP, chart_table_page, comparison_page, price_chart_page,
+                                     snapshot_page,
                                      table_page)
 
 DAILY_SUFFIX = "-1-DAY-LAST-EXTERNAL"
 DEFAULT_INSTRUMENT = "AAPL.NASDAQ"
 DEFAULT_COMPARE = "AAPL.NASDAQ,MSFT.NASDAQ,^NDX.NASDAQ"
+# Market snapshot: the main US ETF (S&P 500) and the five largest stocks in the list.
+DEFAULT_SNAPSHOT = "SPY.ARCA,NVDA.NASDAQ,AAPL.NASDAQ,MSFT.NASDAQ,AMZN.NASDAQ,GOOGL.NASDAQ"
+SNAPSHOT_MAX = 8
+LIVE_REFRESH_MS = 15 * 60 * 1000   # widgets with a live price refresh every 15 minutes
+SNAPSHOT_HISTORY_DAYS = 380   # enough for the 52-week high whatever period the chart shows
 
-PERIOD_DAYS = {"1M": 31, "6M": 183, "1Y": 366, "5Y": 5 * 365 + 2, "ALL": None}
+PERIOD_DAYS = {"1M": 31, "3M": 92, "6M": 183, "1Y": 366, "5Y": 5 * 365 + 2, "ALL": None}
 WARMUP_DAYS = 300          # extra history so a 200-day average is valid from the first shown day
 OVERVIEW_DAYS = 420        # enough for 1-year change and a 200-day average
 OVERVIEW_CACHE_SECONDS = 300
@@ -101,6 +108,22 @@ _PORTFOLIO_PARAM = {"paramName": "portfolio", "type": "endpoint", "label": "Port
                     "optionsEndpoint": "portfolio_options"}
 
 WIDGETS = {
+    "market_snapshot": {
+        "name": "Market snapshot",
+        "description": "The main ETF and the largest stocks on one chart (% change), with each one's distance "
+                       "from its 52-week, 3-month, 1-month and 1-week high and low beside it",
+        "category": "Trading App", "subCategory": "Markets", "type": "html", "endpoint": "market_snapshot",
+        "gridData": {"w": 40, "h": 15}, "source": "IBKR via NautilusTrader; events from Yahoo", "raw": True,
+        # Today's latest price is cached 15 minutes server-side; refetching more often would only redraw.
+        "refetchInterval": LIVE_REFRESH_MS, "staleTime": LIVE_REFRESH_MS,
+        "params": [[
+            {"paramName": "instruments", "type": "endpoint", "label": "Instruments",
+             "description": "ETFs, stocks or indices on the chart and in the table (up to 8)",
+             "value": DEFAULT_SNAPSHOT, "multiSelect": True, "optionsEndpoint": "instrument_options"},
+            _period_param("1Y"),
+            _adjust_param("splits"),
+        ]],
+    },
     "price_chart": {
         "name": "Price chart",
         "description": "Daily candles for one stock or index, with moving averages, volume and "
@@ -216,9 +239,10 @@ APPS = [{
                 "Is any stock's price data out of date?"],
     "tabs": {
         "markets": {"id": "markets", "name": "Markets", "layout": [
-            {"i": "market_overview", "x": 0, "y": 0, "w": 40, "h": 15},
-            {"i": "price_chart", "x": 0, "y": 15, "w": 20, "h": 17},
-            {"i": "comparison_chart", "x": 20, "y": 15, "w": 20, "h": 17},
+            {"i": "market_snapshot", "x": 0, "y": 0, "w": 40, "h": 15},
+            {"i": "market_overview", "x": 0, "y": 15, "w": 40, "h": 15},
+            {"i": "price_chart", "x": 0, "y": 30, "w": 20, "h": 17},
+            {"i": "comparison_chart", "x": 20, "y": 30, "w": 20, "h": 17},
         ]},
         "portfolio": {"id": "portfolio", "name": "Portfolio", "layout": [
             {"i": "portfolio_overview", "x": 0, "y": 0, "w": 40, "h": 14},
@@ -254,6 +278,28 @@ _events_source = EventsSource(settings)
 
 def get_events() -> EventsSnapshot:
     return _events_source.snapshot()
+
+
+_live_prices: lp.LivePrices | None = None
+
+
+def get_live_prices() -> lp.LivePrices:
+    """IBKR first, Yahoo as backup, cached 15 minutes; one per backend process."""
+    global _live_prices
+    if _live_prices is None:
+        _live_prices = lp.LivePrices(settings.nautilus_catalog_path, settings.nautilus_sync_config)
+    return _live_prices
+
+
+def get_session() -> tuple[pd.Timestamp, bool]:
+    """(the NYSE session today's prices belong to, whether the market is open now)."""
+    return lp.current_session()
+
+
+def _quote(item: Instrument) -> lp.Quote:
+    local = item.id.lstrip("^").rpartition(".")[0] if item.asset_class == "index" else ""
+    return lp.Quote(item.id, item.symbol, item.exchange, item.asset_class,
+                    local if local and local != item.symbol else "")
 
 
 def get_universe() -> list[Instrument]:
@@ -487,6 +533,86 @@ def comparison_chart(
     if mode != "none" and not events.available:
         note_parts.append("No corporate events available (Postgres off or empty): prices as stored.")
     return HTMLResponse(comparison_page("Comparison", series, stats, " ".join(note_parts), theme))
+
+
+@guarded.get("/market_snapshot", response_model=None)
+def market_snapshot(
+    instruments: str = DEFAULT_SNAPSHOT, period: str = "1Y", adjust: str = "splits",
+    theme: str = "dark", raw: bool = False,
+    reader: BarReader = Depends(get_reader), events: EventsSnapshot = Depends(get_events),
+    universe: list[Instrument] = Depends(get_universe),
+    live_prices: lp.LivePrices = Depends(get_live_prices),
+    session_now: tuple[pd.Timestamp, bool] = Depends(get_session),
+) -> Response:
+    """Chart of the chosen instruments (% change) plus, for each, its distance from recent highs and lows.
+
+    The table always uses the last 52 weeks of closes, whatever period the chart shows. When the
+    stored bars stop before the current trading session (market open, or closed but not synced yet),
+    the latest traded price (IBKR, Yahoo as backup; cached 15 minutes) is added as today's
+    provisional close, so it counts towards the highs and lows: a new high shows 0%.
+    Changing the instruments (FINOS parameter bar) reloads both; clicking a table row hides its line.
+    """
+    period = _check_choice(period.upper(), PERIOD_DAYS, "period")
+    mode = _check_choice(adjust.lower(), ADJUST_MODES, "adjust")
+    stored = set(stored_instruments(reader))
+    asked = list(dict.fromkeys(i.strip() for i in instruments.split(",") if i.strip()))
+    wanted = [i for i in asked if i in stored][:SNAPSHOT_MAX]
+    missing = [i for i in asked if i not in stored]
+    bar_types = [i + DAILY_SUFFIX for i in wanted]
+    days = PERIOD_DAYS[period]
+    # Read enough for both the chart period and the 52-week high ("All" reads the whole history).
+    frames = (read_recent(reader, bar_types, max(SNAPSHOT_HISTORY_DAYS, days)) if days
+              else reader.read_bar_types(bar_types, None))
+    session, market_open = session_now
+    stored_closes = {}
+    for ident in wanted:
+        frame, _ = adjusted(frames[ident + DAILY_SUFFIX], _instrument(ident, universe), events, mode)
+        stored_closes[ident] = ms.close_series(frame)
+    behind = [ident for ident, s in stored_closes.items() if not s.empty and s.index[-1] < session]
+    live = live_prices.get(_quote(_instrument(i, universe)) for i in behind) if behind else {}
+    closes, rows = {}, []
+    for n, ident in enumerate(wanted):
+        series, used = lp.merge_live(stored_closes[ident], live.get(ident), session)
+        closes[ident] = series
+        price = live.get(ident) if used else None
+        rows.append({"id": ident, "label": instrument_label(ident), "color": LINE_COLORS[n % len(LINE_COLORS)],
+                     **ms.high_low_distances(series), "live": used,
+                     "price_source": price.source if price else None,
+                     "price_time": (pd.Timestamp(price.time_utc).tz_convert("America/New_York").strftime("%H:%M ET")
+                                    if price else None)})
+    if raw:
+        return JSONResponse([{k: v for k, v in r.items() if k != "color"} for r in rows])
+    if days:
+        newest = max((s.index[-1] for s in closes.values() if not s.empty), default=None)
+        cut = newest - pd.Timedelta(days=days) if newest is not None else None
+        closes = {k: (s[s.index > cut] if cut is not None else s) for k, s in closes.items()}
+    table = ms.rebase(ms.align({k: s for k, s in closes.items() if not s.empty}, "carry"))
+    series = [{"id": ident, "label": instrument_label(ident), "color": LINE_COLORS[n % len(LINE_COLORS)],
+               "points": [{"time": d.strftime("%Y-%m-%d"), "value": round(float(v), 4)}
+                          for d, v in table[ident].items()] if ident in table else []}
+              for n, ident in enumerate(wanted)]
+    series = [s for s in series if s["points"]]
+    live_sources = sorted({r["price_source"] for r in rows if r["live"]})
+    live_note = []
+    if live_sources:
+        live_note.append(("Market open: " if market_open else "Today's bar is not synced yet: ")
+                         + "today's price (marked *) is the latest trade from " + " / ".join(live_sources)
+                         + ", refreshed every 15 minutes, and counts towards the highs and lows.")
+    elif behind:
+        live_note.append("No latest price available (IB Gateway and Yahoo did not answer): last stored close shown.")
+    note_parts = ["Lines show the % change since the first day all have a price.", *live_note,
+                  "High: % below the highest daily close in the last 52 weeks, 3 months, 1 month, 1 week; "
+                  "Low: % above the lowest. Hover a value for that high or low and its date. "
+                  "Click a row to hide or show its line.",
+                  {"none": "Prices as stored.", "splits": "Adjusted for splits.",
+                   "total": "Adjusted for splits and dividends."}[mode]]
+    if mode != "none" and not events.available:
+        note_parts.append("No corporate events available (Postgres off or empty): prices as stored.")
+    if missing:
+        note_parts.append("Not in the price catalog yet: " + ", ".join(missing) + ".")
+    if len(asked) - len(missing) > SNAPSHOT_MAX:
+        note_parts.append(f"Only the first {SNAPSHOT_MAX} are shown.")
+    return HTMLResponse(snapshot_page("Market snapshot", series, rows, " ".join(note_parts), theme))
 
 
 _overview_cache: dict[tuple, tuple[float, list[dict]]] = {}

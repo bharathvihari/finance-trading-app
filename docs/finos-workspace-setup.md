@@ -5,6 +5,7 @@ home laptop with this app's widgets:
 
 | Widget | Shows | Needs |
 |---|---|---|
+| Market snapshot | SPY and the 5 largest stocks as % change; beside each, two rows: % from the 52-week, 3-month, 1-month and 1-week high (red) and low (green), counting today's latest price (IBKR, Yahoo backup, refreshed every 15 min); add or remove instruments, click a stock to hide its line | catalog + live price |
 | Price chart | candles, averages, volume, split/dividend/earnings markers | catalog |
 | Comparison chart | several instruments from 100, total return, per-year growth, worst drop, volatility | catalog |
 | Market overview | every instrument: close, 1D…1Y change, from 52-week high, vs 200-day average | catalog |
@@ -68,7 +69,9 @@ Key: set `WORKSPACE_BACKEND_KEY=<long random text>` in `.env` before starting. F
 (step 5). The portfolio widget shows nothing without it.
 
 Postgres (for split/dividend adjustment, markers and the portfolio): start it from `infra\` with
-`docker compose up -d postgres`. This backend runs outside Docker, so it reaches Postgres at `127.0.0.1`, while the
+`docker compose --env-file ..\.env up -d postgres` (the `--env-file` makes it use the same database name, user and
+password as the app). If port 5432 is already taken on the laptop (for example by a PostgreSQL installed directly on
+Windows), set `POSTGRES_HOST_PORT=5433` in `.env` and add `$env:POSTGRES_PORT = "5433"` to the overrides below. This backend runs outside Docker, so it reaches Postgres at `127.0.0.1`, while the
 `.env` written for the containers says `POSTGRES_HOST=postgres`. Start the backend with an override:
 
 ```powershell
@@ -98,13 +101,17 @@ nothing is built, and they let HTML widgets run their chart script:
 COMPOSE_FILE=docker-compose.yml:docker-compose.hub.yml
 WORKSPACE_VERSION=latest
 ALLOW_HTML_JS_EXECUTION=true
+COMPOSE_PATH_SEPARATOR=:
 ```
+
+The last line is needed on Windows, where Docker Compose otherwise splits the file list on `;` and fails with
+"compose file ... is invalid".
 
 ### 4. Start FINOS Workspace (Docker Desktop running)
 
 ```powershell
 cd backend-api\backend
-python -m scripts.create_local_env --admin-email <your-email>
+python -X utf8 -m scripts.create_local_env --admin-email <your-email> --no-extra-admins
 cd ..\..
 docker compose up -d
 docker compose ps            # wait until the api shows "healthy" (first start pulls ~250 MB)

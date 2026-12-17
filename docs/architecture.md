@@ -14,6 +14,7 @@
 | Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API); also reads IBKR live positions (ADR-018) |
 | Broker trade history | IBKR Flex Web Service (XML) and eToro account statements (.xlsx), imported to Postgres (ADR-018) |
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
+| Latest traded price (widgets) | IBKR market data snapshots via IB Gateway, Yahoo as backup; 15-min cache; widgets go ahead of the sync (ADR-019) |
 | Live updates / cache | Redis 7 |
 | Async job queue | ARQ (Redis-backed, async Python) |
 | Local orchestration | Docker Compose (home laptop only) |
@@ -85,6 +86,8 @@ Physical components:
   calculations and HTML pages
 - `apps/api/app/lib/trade_ledger.py` — holdings, average cost, realized profit and day-by-day value from the trade
   history (ADR-018); `trade_store.py` reads/writes the `trades` and `broker_positions` tables
+- `apps/api/app/lib/live_prices.py` — latest traded price for widgets: IBKR snapshot first, Yahoo backup,
+  15-minute cache, writes the `.widget_priority` marker the sync waits on (`apps/trading/data_sync/priority.py`, ADR-019)
 - `apps/api/app/api/routes/workspace.py` — FINOS Workspace data backend (widgets.json + widget endpoints, ADR-016);
   `apps/api/app/workspace_backend.py` runs it alone; chart library in `apps/api/app/static/vendor/lightweight-charts/`
 

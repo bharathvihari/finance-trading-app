@@ -98,6 +98,39 @@ def overview_row(closes: pd.Series) -> dict:
     return row
 
 
+HIGH_WINDOWS = {"52w": pd.DateOffset(years=1), "3m": pd.DateOffset(months=3),
+                "1m": pd.DateOffset(months=1), "1w": pd.Timedelta(days=7)}
+
+
+def high_low_distances(closes: pd.Series) -> dict:
+    """Last close and how far it is from the highest and lowest close of the last 52 weeks, 3 months, 1 month, 1 week.
+
+    Each window ends on the last trading day and includes it, so a close at a new high (low) shows 0%.
+    For each window: from_<w>_high (%, zero or negative), <w>_high, <w>_high_date,
+    and from_<w>_low (%, zero or positive), <w>_low, <w>_low_date.
+    """
+    row: dict = {"last_date": None, "last_close": None}
+    for key in HIGH_WINDOWS:
+        for side in ("high", "low"):
+            row.update({f"from_{key}_{side}": None, f"{key}_{side}": None, f"{key}_{side}_date": None})
+    closes = closes.dropna()
+    if closes.empty:
+        return row
+    last_day = closes.index[-1]
+    last = float(closes.iloc[-1])
+    row["last_date"] = last_day.strftime("%Y-%m-%d")
+    row["last_close"] = round(last, 4)
+    for key, span in HIGH_WINDOWS.items():
+        window = closes[closes.index > last_day - span]
+        for side, day in (("high", window.idxmax()), ("low", window.idxmin())):
+            value = float(window.loc[day])
+            if value > 0:
+                row[f"from_{key}_{side}"] = round((last / value - 1) * 100, 2)
+                row[f"{key}_{side}"] = round(value, 4)
+                row[f"{key}_{side}_date"] = day.strftime("%Y-%m-%d")
+    return row
+
+
 def to_float_or_none(value) -> float | None:
     if value is None:
         return None

@@ -23,6 +23,7 @@ from .config import SyncConfig
 from .head_timestamp import HeadTimestampRequester, parse_head_timestamp
 from .ib_errors import IbErrorKind, IbErrorRecorder
 from .jsonl_logger import JsonlLogger
+from .priority import yield_to_widgets
 from .state import SyncState, SyncStateStore, utc_now_iso
 from .universe import UniverseInstrument
 from .yahoo_fallback import SupplementalLog, build_fill_bars, fetch_yahoo, yahoo_ticker
@@ -210,6 +211,7 @@ class NautilusIbSync:
         for i in range(0, len(universe), batch_size):
             batch = universe[i : i + batch_size]
             contracts = [item.to_ib_contract() for item in batch]
+            await self._yield_to_widgets()
             self._recorder.drain()
             try:
                 instruments = await self._client.request_instruments(contracts=contracts)
@@ -258,6 +260,7 @@ class NautilusIbSync:
         attempt = 0
         while True:
             attempt += 1
+            await self._yield_to_widgets()
             self._recorder.drain()
             started = time.monotonic()
             try:
@@ -362,6 +365,7 @@ class NautilusIbSync:
             return pd.Timestamp(st.head_timestamp)
         if self._head is None or self._recorder is None:
             return None
+        await self._yield_to_widgets()
         self._recorder.drain()
         try:
             _, raw = await self._await_watching_errors(
@@ -392,6 +396,12 @@ class NautilusIbSync:
 
     def _count_request(self) -> None:
         self._summary.requests += 1
+
+    async def _yield_to_widgets(self) -> None:
+        """Hold the next IB request while a dashboard widget is asking IB for live prices."""
+        waited = await yield_to_widgets(self.store.path)
+        if waited >= 0.5:
+            self.log.log("yielded_to_widgets", seconds=round(waited, 1))
 
     def _check_overlap(self, item: UniverseInstrument, bars: list[Bar]) -> None:
         """Compare the overlap days IB re-sent with the stored bars; flag any difference."""

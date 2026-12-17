@@ -28,6 +28,12 @@ def _upsert_events(conn, rows: list[tuple]) -> int:
     """rows: (symbol, exchange, asset_class, event_type, event_date, value, currency, description)"""
     if not rows:
         return 0
+    # Yahoo can list the same event twice (e.g. an earnings date in both the calendar and the history).
+    # Postgres rejects an upsert batch that touches one row twice, so keep the last copy of each key.
+    unique: dict[tuple, tuple] = {}
+    for row in rows:
+        unique[(row[0], row[1], row[3], row[4])] = row
+    rows = list(unique.values())
     with conn.cursor() as cur:
         execute_values(
             cur,

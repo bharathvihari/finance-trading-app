@@ -3,7 +3,7 @@
 fastapi==0.116.1
 uvicorn[standard]==0.35.0
 python-dotenv==1.1.1
-redis==6.4.0
+redis==5.2.1   # arq 0.26.1 needs redis>=4.2,<6
 pydantic-settings==2.10.1
 psycopg2-binary==2.9.10
 pandas==2.3.2
@@ -15,3 +15,4 @@ arq==0.26.1
 pyyaml==6.0.2
 nautilus_trader==1.220.0   # reads the price catalog (app/lib/bar_reader.py)
 exchange_calendars>=4.5
+yfinance>=0.2.50       # latest traded price for the market snapshot (app/lib/live_prices.py)
