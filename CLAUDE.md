@@ -53,3 +53,9 @@ When presenting a plan for review, structure the response in this exact order:
 - **Live Architecture Summary:** 
   - IMMEDIATELY after creating a new ADR, you MUST update `docs/architecture.md`. 
   - This file is the single, summarized source of truth for the *current* tech stack and Architecture.
+## 8. Laptop Handoff (work laptop <-> home laptop)
+- Two machines share this repo through GitHub. `MACHINE_ROLE` in each machine's own `.env` (git-ignored) says which one you are on: `work` (no IB Gateway, no Docker, no market data kept) or `home` (IB Gateway, Docker, the real data). If it is missing, ask the user and add it to `.env`.
+- **Start of every session:** after `git pull`, read `docs/handoff/HANDOFF.md`. Tell the user, in plain words, which open tasks are for this machine, and do them in order (ask first before anything long-running, costly or hard to undo). Tasks for the other machine are left alone.
+- **While doing a task:** follow its steps and its "Done when" check. Record the outcome under the task (date, what happened, numbers worth keeping, problems), set its status to `done` or `blocked` (with the reason).
+- **End of a session:** if the code changed needs something done on the other machine (downloads, installs, settings, restarts, checks that need IB Gateway or Docker), add a task for it at the top of the open list. Follow the format in `HANDOFF.md`.
+- The handoff file travels with the commit: commit and push it together with the code it belongs to, only when the user agrees to commit. Never put keys, passwords or downloaded data in it; only short results.

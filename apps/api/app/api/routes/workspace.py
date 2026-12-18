@@ -86,7 +86,10 @@ ADJUST_OPTIONS = [
     {"label": "Splits + dividends (total return)", "value": "total"},
     {"label": "As stored", "value": "none"},
 ]
-GROUPS = {"all": "All", "priority": "Priority list", "NASDAQ": "Nasdaq", "NYSE": "NYSE", "indices": "Indices"}
+GROUPS = {"all": "All", "priority": "Priority list", "NASDAQ": "Nasdaq", "NYSE": "NYSE",
+          "NSE": "India (NSE stocks and indices)", "indices": "Indices",
+          "markets": "Gold and USD/INR"}
+INDIAN_VENUES = ("NSE", "BSE")
 
 # ----------------------------------------------------------------------------------------------
 # widgets.json / apps.json
@@ -284,10 +287,11 @@ _live_prices: lp.LivePrices | None = None
 
 
 def get_live_prices() -> lp.LivePrices:
-    """IBKR first, Yahoo as backup, cached 15 minutes; one per backend process."""
+    """IBKR first (US), Alpaca / Finnhub when set up, Yahoo, then the Google Sheet; cached 15 minutes."""
     global _live_prices
     if _live_prices is None:
-        _live_prices = lp.LivePrices(settings.nautilus_catalog_path, settings.nautilus_sync_config)
+        _live_prices = lp.LivePrices(settings.nautilus_catalog_path, settings.nautilus_sync_config,
+                                     sources=lp.free_sources(settings))
     return _live_prices
 
 
@@ -296,10 +300,17 @@ def get_session() -> tuple[pd.Timestamp, bool]:
     return lp.current_session()
 
 
+def get_india_session() -> tuple[pd.Timestamp, bool]:
+    """(the Indian (Bombay calendar) session today's prices belong to, whether the market is open now)."""
+    # NSE's own holiday list (config/calendars/nse_holidays.csv) on top of the free Bombay calendar.
+    return lp.current_session(calendar="XBOM", extra_holidays=sh.load_nse_holidays(settings.nautilus_sync_config))
+
+
 def _quote(item: Instrument) -> lp.Quote:
     local = item.id.lstrip("^").rpartition(".")[0] if item.asset_class == "index" else ""
     return lp.Quote(item.id, item.symbol, item.exchange, item.asset_class,
-                    local if local and local != item.symbol else "")
+                    local if local and local != item.symbol and item.exchange not in INDIAN_VENUES else "",
+                    yahoo=item.yahoo, google=item.google)
 
 
 def get_universe() -> list[Instrument]:
@@ -342,9 +353,15 @@ def _instrument(instrument_id: str, universe: list[Instrument]) -> Instrument:
         if item.id == instrument_id:
             return item
     base, _, venue = instrument_id.rpartition(".")
+    if venue == "SPOT":   # spot gold (ADR-022)
+        return Instrument(instrument_id, base, venue, "commodity", False, "USD")
+    if venue == "FX":     # the dollar-rupee rate (ADR-022)
+        return Instrument(instrument_id, base, venue, "fx", False, "INR", "INR=X", "CURRENCY:USDINR")
     is_index = base.startswith("^")
-    return Instrument(instrument_id, base.lstrip("^").replace("-", "."), venue,
-                      "index" if is_index else "equity", False)
+    indian = venue in INDIAN_VENUES
+    return Instrument(instrument_id,
+                      base.lstrip("^").replace("_", "&") if indian else base.lstrip("^").replace("-", "."), venue,
+                      "index" if is_index else "equity", False, "INR" if indian else "USD")
 
 
 def _period_start(period: str, now: datetime | None = None) -> datetime | None:
@@ -543,12 +560,14 @@ def market_snapshot(
     universe: list[Instrument] = Depends(get_universe),
     live_prices: lp.LivePrices = Depends(get_live_prices),
     session_now: tuple[pd.Timestamp, bool] = Depends(get_session),
+    india_now: tuple[pd.Timestamp, bool] = Depends(get_india_session),
 ) -> Response:
     """Chart of the chosen instruments (% change) plus, for each, its distance from recent highs and lows.
 
     The table always uses the last 52 weeks of closes, whatever period the chart shows. When the
     stored bars stop before the current trading session (market open, or closed but not synced yet),
-    the latest traded price (IBKR, Yahoo as backup; cached 15 minutes) is added as today's
+    the latest traded price (free sources: IBKR, Alpaca, Finnhub, Yahoo, Google Sheet; cached 15 minutes;
+    Indian instruments against the Indian session) is added as today's
     provisional close, so it counts towards the highs and lows: a new high shows 0%.
     Changing the instruments (FINOS parameter bar) reloads both; clicking a table row hides its line.
     """
@@ -563,23 +582,27 @@ def market_snapshot(
     # Read enough for both the chart period and the 52-week high ("All" reads the whole history).
     frames = (read_recent(reader, bar_types, max(SNAPSHOT_HISTORY_DAYS, days)) if days
               else reader.read_bar_types(bar_types, None))
-    session, market_open = session_now
     stored_closes = {}
     for ident in wanted:
         frame, _ = adjusted(frames[ident + DAILY_SUFFIX], _instrument(ident, universe), events, mode)
         stored_closes[ident] = ms.close_series(frame)
-    behind = [ident for ident, s in stored_closes.items() if not s.empty and s.index[-1] < session]
-    live = live_prices.get(_quote(_instrument(i, universe)) for i in behind) if behind else {}
+    # Each instrument is compared with its own market's session: New York, or India (Bombay calendar).
+    quotes = {ident: _quote(_instrument(ident, universe)) for ident in wanted}
+    session_by = {ident: (india_now if q.indian else session_now) for ident, q in quotes.items()}
+    market_open = any(session_by[i][1] for i in wanted)
+    behind = [ident for ident, s in stored_closes.items() if not s.empty and s.index[-1] < session_by[ident][0]]
+    live = live_prices.get(quotes[i] for i in behind) if behind else {}
     closes, rows = {}, []
     for n, ident in enumerate(wanted):
-        series, used = lp.merge_live(stored_closes[ident], live.get(ident), session)
+        series, used = lp.merge_live(stored_closes[ident], live.get(ident), session_by[ident][0])
         closes[ident] = series
         price = live.get(ident) if used else None
+        calendar = quotes[ident].calendar
         rows.append({"id": ident, "label": instrument_label(ident), "color": LINE_COLORS[n % len(LINE_COLORS)],
                      **ms.high_low_distances(series), "live": used,
                      "price_source": price.source if price else None,
-                     "price_time": (pd.Timestamp(price.time_utc).tz_convert("America/New_York").strftime("%H:%M ET")
-                                    if price else None)})
+                     "price_time": (pd.Timestamp(price.time_utc).tz_convert(lp.CALENDAR_TZ[calendar])
+                                    .strftime("%H:%M ") + lp.CALENDAR_LABEL[calendar] if price else None)})
     if raw:
         return JSONResponse([{k: v for k, v in r.items() if k != "color"} for r in rows])
     if days:
@@ -599,7 +622,7 @@ def market_snapshot(
                          + "today's price (marked *) is the latest trade from " + " / ".join(live_sources)
                          + ", refreshed every 15 minutes, and counts towards the highs and lows.")
     elif behind:
-        live_note.append("No latest price available (IB Gateway and Yahoo did not answer): last stored close shown.")
+        live_note.append("No latest price available (no price source answered): last stored close shown.")
     note_parts = ["Lines show the % change since the first day all have a price.", *live_note,
                   "High: % below the highest daily close in the last 52 weeks, 3 months, 1 month, 1 week; "
                   "Low: % above the lowest. Hover a value for that high or low and its date. "
@@ -627,7 +650,9 @@ def overview_rows(group: str, mode: str, reader: BarReader, events: EventsSnapsh
     stored = set(stored_instruments(reader))
     items = [i for i in universe if i.id in stored and (
         group == "all" or (group == "priority" and i.priority) or (group == "indices" and i.asset_class == "index")
-        or (group in ("NASDAQ", "NYSE") and i.exchange == group and i.asset_class == "equity"))]
+        or (group in ("NASDAQ", "NYSE") and i.exchange == group and i.asset_class == "equity")
+        or (group == "NSE" and i.exchange in INDIAN_VENUES)
+        or (group == "markets" and i.asset_class in ("commodity", "fx")))]
     frames = read_recent(reader, [i.id + DAILY_SUFFIX for i in items], OVERVIEW_DAYS)
     rows = []
     for item in items:
@@ -1113,8 +1138,11 @@ def data_health(
 ) -> Response:
     show = _check_choice(show.lower(), ("problems", "all"), "show")
     state = sh.load_sync_state(settings.nautilus_catalog_path)
-    expected = sh.expected_last_session(sh.utc_now())
-    rows = sh.health_rows(universe, reader.last_bar_dates(), state, expected, DAILY_SUFFIX)
+    now = sh.utc_now()
+    expected = sh.expected_last_session(now)
+    india_expected = sh.expected_last_session_india(now, sh.load_nse_holidays(settings.nautilus_sync_config))
+    rows = sh.health_rows(universe, reader.last_bar_dates(), state, expected, DAILY_SUFFIX,
+                          expected_by_exchange={v: india_expected for v in INDIAN_VENUES})
     shown = rows if show == "all" else [r for r in rows if r["status"] != "ok"]
     if raw:
         return JSONResponse(shown)
@@ -1143,7 +1171,9 @@ def data_health(
         {"key": "notes", "label": "Notes", "kind": "text", "wrap": True},
     ]
     note = ("Behind = last stored day is older than the latest US trading day the nightly sync (22:00 New York) "
-            "should have stored. Overlap mismatch usually means a split after the download: re-download that stock.")
+            "should have stored. Overlap mismatch usually means a split after the download: re-download that stock. "
+            "Indian stocks (NSE) are compared with the latest Indian trading day instead; their history comes "
+            "from NSE's daily files and the newest days from Yahoo, so the IB columns do not apply to them.")
     return HTMLResponse(table_page("Data health", cards, columns, shown, note, theme,
                                    "Everything is up to date." if rows else
                                    "No instruments configured (config/nautilus_sync.yaml)."))

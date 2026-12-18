@@ -113,3 +113,22 @@ Entry format: see section 7 of `CLAUDE.md`.
   and local to this laptop.
 - **Resolution/Evolution:** `COMPOSE_PATH_SEPARATOR=:`, `python -X utf8`, Postgres volume at `/var/lib/postgresql`,
   `POSTGRES_HOST_PORT` (5433 here), duplicate events dropped before the upsert. The setup guide now covers all four.
+
+### [2026-12-18] Indian stock prices without a broker login or a hidden robot
+- **Context:** The owner wanted dashboards for Indian stocks next to the US ones, with history from NSE and the newest
+  days from another source such as Yahoo, and asked whether a person would be needed every day.
+- **Challenge:** IBKR mostly sells Indian data to IBKR India clients; Indian broker data services need a daily login;
+  a browser robot that hides itself from NSE was asked for, but breaks NSE's terms and gets blocked.
+- **Critical Analysis:** NSE's own public archive of daily files turned out to answer ordinary, honest downloads
+  (no login, no check), back to 1994. Two formats (the stock file changed on 2024-07-08) and renamed symbols (ZOMATO ->
+  ETERNAL) had to be handled; NSE publishes the rename list. Yahoo covers the nightly update without a login and lists
+  bonus issues as splits, so the existing read-time adjustment (ADR-017) works for raw NSE prices. A real test
+  showed the catalog's queries break on "&" (M&M), found only by writing actual bars.
+- **Resolution/Evolution:** `data_sync.nse_archive` + `data_sync.india` (history from NSE, daily from Yahoo as an
+  after-sync step), stored in the same catalog in INR, "&" stored as "_". Widgets list them (NSE group), data health
+  uses the Indian trading day. ADR-020.
+### [2026-12-18] Spot gold and the dollar-rupee rate without futures or paid feeds
+- **Context:** The user wants to value rupee investments in dollars on the day they were made, and to compare with gold, using daily history, a nightly update and live values.
+- **Challenge:** Most free gold prices are futures (Yahoo GC=F) or funds; the official London price is licensed; Google Finance has no spot gold; the Fed's rupee rate is about a week late; IBKR has spot gold but no rupee pair, and the Nautilus adapter cannot name a commodity contract without an exchange.
+- **Critical Analysis:** Considered Yahoo futures (rejected by the user: not proportional to physical gold), GOLDBEES (includes Indian duty), Swissquote's public feed (undocumented), FBIL/RBI reference rate (unclear terms). Tested live: Google gives CURRENCY:USDINR but not XAUUSD; gold-api.com and Swissquote agree within $1.
+- **Resolution/Evolution:** IBKR spot gold read with the plain IBKR API client, gold-api.com as a stand-in backup; Fed rate for history with Yahoo/ECB stand-ins replaced when the Fed publishes; stand-ins tracked in markets_state.json and compared on replacement (ADR-022). New `CatalogStore.replace_bars` to swap a stand-in day.

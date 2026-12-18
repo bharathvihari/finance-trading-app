@@ -93,6 +93,11 @@ after_sync:
   # for the portfolio widgets. Turn on after setting IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID and
   # PORTFOLIO_OWNER_EMAIL in .env (docs/portfolio-import.md).
   import_ibkr: false
+  # Newest days of the Indian stocks and indices from Yahoo (python -m data_sync.india daily, ADR-020).
+  # Runs only when `india.enabled` below is true.
+  india_daily: true
+  # Gold and the dollar-rupee rate (python -m data_sync.markets daily, ADR-022), when markets.enabled.
+  markets_daily: true
   timeout_minutes: 30
 
 logging:
@@ -134,3 +139,61 @@ universe:
     - { symbol: NDX, exchange: NASDAQ, priority: true }
     - { symbol: SPX, exchange: CBOE, priority: true }
     - { symbol: INDU, exchange: CME, local_symbol: DJI, priority: true }   # Dow Jones; Nautilus id ^DJI.CME
+
+# Indian stocks and indices (ADR-020, docs/data-sync/india.md). Not synced through IB: the IB loop ignores
+# this section. History: NSE's public archive of daily price files, downloaded once into `archive_dir`
+#   cd apps/trading; python -m data_sync.india history      (first run: about 7,700 files, a few hours)
+# Newest days: Yahoo, every night after the US sync (after_sync.india_daily), or by hand:
+#   python -m data_sync.india daily
+# Stored as "RELIANCE.NSE" / "^NIFTY50.NSE", prices in INR as traded; charts adjust for splits and bonus
+# issues from the events fetch_events loads (Yahoo lists bonus issues as splits).
+india:
+  enabled: true
+  archive_dir: data/nse_archive
+  history_start: 1994-11-03        # NSE's first stock file
+  index_history_start: 2012-01-01  # NSE's index files start around 2012-2013; earlier years come from Yahoo
+  request_delay_seconds: 1.5       # pause between downloads from NSE
+  daily_overlap_days: 5
+  daily_new_stock_days: 10
+  mismatch_tolerance_pct: 0.5
+  equities:
+    # Nifty 50 (NSE's list ind_nifty50list.csv, 2026-12-18)
+    priority_symbols: [ADANIENT, ADANIPORTS, APOLLOHOSP, ASIANPAINT, AXISBANK, BSE, BAJAJ-AUTO, BAJFINANCE,
+                       BAJAJFINSV, BEL, BHARTIARTL, CIPLA, COALINDIA, DRREDDY, EICHERMOT, ETERNAL, GRASIM,
+                       HCLTECH, HDFCBANK, HDFCLIFE, HINDALCO, HINDUNILVR, ICICIBANK, ITC, INFY, INDIGO,
+                       JSWSTEEL, JIOFIN, KOTAKBANK, LT, M&M, MARUTI, MAXHEALTH, NTPC, NESTLEIND, ONGC,
+                       POWERGRID, RELIANCE, SBILIFE, SHRIRAMFIN, SBIN, SUNPHARMA, TCS, TATACONSUM, TMPV,
+                       TATASTEEL, TECHM, TITAN, TRENT, ULTRACEMCO]
+    # Nifty Next 50 (ind_niftynext50list.csv, 2026-12-18)
+    symbols: [ABB, ADANIENSOL, ADANIGREEN, ADANIPOWER, AMBUJACEM, DMART, BAJAJHLDNG, BANKBARODA, BPCL,
+              BOSCHLTD, BRITANNIA, CGPOWER, CANBK, CHOLAFIN, CUMMINSIND, DLF, DIVISLAB, GAIL, GODREJCP,
+              HDFCAMC, HAL, HINDZINC, POWERINDIA, HYUNDAI, IOC, IRFC, JINDALSTEL, LTM, MAZDOCK, MUTHOOTFIN,
+              PIDILITIND, POLYCAB, PFC, PNB, MOTHERSON, ENRIN, SIEMENS, SOLARINDS, TVSMOTOR, TATACAP, TMCV,
+              TATAPOWER, TORNTPHARM, UNIONBANK, VBL, VAML, VEDL, IDEA, WIPRO, ZYDUSLIFE]
+  indices:
+    # nse_name: the name in NSE's daily index file; yahoo: the nightly update and the years before NSE's files
+    - { symbol: NIFTY50,     nse_name: "Nifty 50",      yahoo: "^NSEI",     priority: true }
+    - { symbol: NIFTYBANK,   nse_name: "Nifty Bank",    yahoo: "^NSEBANK",  priority: true }
+    - { symbol: NIFTYNEXT50, nse_name: "Nifty Next 50", yahoo: "^NSMIDCP" }
+    - { symbol: INDIAVIX,    nse_name: "India VIX",     yahoo: "^INDIAVIX" }
+    # Sensex is a BSE index, not in NSE's files: Yahoo only
+    - { symbol: SENSEX, exchange: BSE, yahoo: "^BSESN", priority: true }
+
+# Spot gold (US dollars per ounce) and the dollar-rupee rate (rupees per dollar), ADR-022.
+# Stored as "XAUUSD.SPOT" and "USDINR.FX". First fill, on the home laptop (IB Gateway running for gold):
+#   cd apps/trading && python -m data_sync.markets history
+# Newest days: every night after the US sync (after_sync.markets_daily), or by hand with `daily`.
+markets:
+  enabled: true
+  gold:
+    enabled: true
+    ib_symbol: XAUUSD              # IBKR London spot gold (commodity contract), midpoint prices
+    ib_client_id: 1104
+    history_start_year: 1990
+    backup_url: https://api.gold-api.com/price/XAU   # free spot price when IBKR does not answer
+  usdinr:
+    enabled: true
+    fred_series: DEXINUS           # US Federal Reserve daily rate, from 1973
+    yahoo: INR=X                   # newest days until the Fed publishes them; ECB rates if Yahoo fails
+  daily_overlap_days: 7
+  mismatch_tolerance_pct: 0.5

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -105,6 +106,16 @@ class AfterSyncConfig(BaseModel):
     # into Postgres for the portfolio widgets (apps/workers/jobs/import_trades.py, ADR-018). Needs
     # IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID and PORTFOLIO_OWNER_EMAIL in .env. Off until those are set.
     import_ibkr: bool = False
+    # india_daily: the newest days of the Indian stocks and indices from Yahoo into the catalog
+    # (python -m data_sync.india daily, ADR-020). Runs only when `india.enabled` is also true.
+    india_daily: bool = True
+    # nse_holidays: NSE's trading-holiday list into config/calendars/nse_holidays.csv
+    # (python -m data_sync.nse_holidays update). Asks NSE only on five December dates (next year's list) or
+    # when the current year is missing; does nothing on other nights. Runs only when `india.enabled`.
+    nse_holidays: bool = True
+    # markets_daily: gold (IBKR, backup gold-api.com) and the dollar-rupee rate (Fed, Yahoo, ECB)
+    # (python -m data_sync.markets daily, ADR-022). Runs only when `markets.enabled` is also true.
+    markets_daily: bool = True
     timeout_minutes: int = Field(default=30, ge=1)
 
 
@@ -131,6 +142,87 @@ class UniverseConfig(BaseModel):
     indices: list[IndexEntry] = Field(default_factory=list)
 
 
+class IndiaIndexEntry(BaseModel):
+    # Name in the catalog: "NIFTY50" is stored as "^NIFTY50.NSE"
+    symbol: str
+    # Name in NSE's daily index file (ind_close_all_DDMMYYYY.csv), e.g. "Nifty 50". Empty: Yahoo only.
+    nse_name: str = ""
+    # Yahoo ticker, e.g. "^NSEI": the nightly update, and history before NSE's index files start
+    yahoo: str
+    # Google Finance ticker for live prices from the Google Sheet (e.g. "INDEXNSE:NIFTY_50"); empty = the
+    # built-in name for the known indices (apps/api/app/lib/live_prices.py)
+    google: str = ""
+    exchange: str = "NSE"
+    priority: bool = False
+
+
+class IndiaConfig(BaseModel):
+    """Indian stocks and indices (ADR-020). Not synced through IB: the IB loop never reads this section.
+
+    History comes from NSE's public archive of daily price files (one file per trading day, kept in
+    `archive_dir` so a stock added later needs no new download); the nightly update comes from Yahoo.
+    Prices are stored as traded (not adjusted); charts adjust for splits and bonus issues when they
+    read them, from the events `jobs.fetch_events` loads from Yahoo.
+    """
+    enabled: bool = False
+    archive_dir: str = "data/nse_archive"
+    # First day to download. NSE's stock files start 1994-11-03; its index files around 2012-2013.
+    history_start: date = date(1994, 11, 3)
+    index_history_start: date = date(2012, 1, 1)
+    # Pause between two downloads from NSE, so the archive is read at a gentle pace.
+    request_delay_seconds: float = Field(default=1.5, ge=0.5)
+    # Sent with every download, so NSE can see what is asking (not disguised as a browser).
+    user_agent: str = "finance-trading-app/1.0 (personal end-of-day price archive)"
+    # Nightly update: re-read this many days before the newest stored day and compare them.
+    daily_overlap_days: int = Field(default=5, ge=0)
+    # A stock with nothing stored yet gets only this many recent days from Yahoo; run `history` for the rest.
+    daily_new_stock_days: int = Field(default=10, ge=1)
+    # Stored close and Yahoo close further apart than this (in %) is recorded as an overlap mismatch.
+    mismatch_tolerance_pct: float = Field(default=0.5, ge=0.0)
+    equities: ExchangeEquities = Field(default_factory=ExchangeEquities)
+    indices: list[IndiaIndexEntry] = Field(default_factory=list)
+
+
+class GoldConfig(BaseModel):
+    """Spot gold in US dollars per troy ounce (ADR-022). Spot only: never futures or gold funds."""
+    enabled: bool = True
+    # IBKR's London spot gold: a commodity contract (secType CMDTY) on SMART, priced as the midpoint
+    # of bid and ask (IBKR keeps no trade prices for it).
+    ib_symbol: str = "XAUUSD"
+    # API client id for this job (sync 1101, probes 1102, widgets 1103).
+    ib_client_id: int = 1104
+    history_start_year: int = Field(default=1990, ge=1970)
+    # Backup when IBKR does not answer at night: a free spot price (no key), stored as a close-only
+    # stand-in for the day that just ended and replaced once IBKR has that day.
+    backup_url: str = "https://api.gold-api.com/price/XAU"
+
+
+class UsdInrConfig(BaseModel):
+    """US dollar to Indian rupee: rupees for one dollar (ADR-022)."""
+    enabled: bool = True
+    # History and confirmation: the US Federal Reserve's daily rate (noon in New York), published weekly
+    # with a few days' delay, through FRED (no key).
+    fred_series: str = "DEXINUS"
+    fred_url: str = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
+    # Newest days until the Fed publishes them: Yahoo, then the European Central Bank's euro rates
+    # (rupees per euro / dollars per euro). These days are stand-ins, replaced by the Fed's figure.
+    yahoo: str = "INR=X"
+    ecb_url: str = ("https://data-api.ecb.europa.eu/service/data/EXR/D.INR+USD.EUR.SP00.A"
+                    "?startPeriod={start}&format=csvdata")
+
+
+class MarketsConfig(BaseModel):
+    """Gold and the dollar-rupee rate in the price catalog (python -m data_sync.markets, ADR-022)."""
+    enabled: bool = False
+    gold: GoldConfig = Field(default_factory=GoldConfig)
+    usdinr: UsdInrConfig = Field(default_factory=UsdInrConfig)
+    # Nightly: re-read this many days before the newest stored day and compare them.
+    daily_overlap_days: int = Field(default=7, ge=0)
+    # A stand-in and the main source's figure further apart than this (in %) is recorded as a mismatch.
+    mismatch_tolerance_pct: float = Field(default=0.5, ge=0.0)
+    user_agent: str = "finance-trading-app/1.0 (personal end-of-day price history)"
+
+
 class SyncConfig(BaseModel):
     job_name: str = "nautilus_sync"
     tws: TwsConfig = Field(default_factory=TwsConfig)
@@ -144,6 +236,8 @@ class SyncConfig(BaseModel):
     after_sync: AfterSyncConfig = Field(default_factory=AfterSyncConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
+    india: IndiaConfig = Field(default_factory=IndiaConfig)
+    markets: MarketsConfig = Field(default_factory=MarketsConfig)
 
 
 def _apply_env_overrides(raw: dict) -> dict:

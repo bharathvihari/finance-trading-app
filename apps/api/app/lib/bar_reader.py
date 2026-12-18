@@ -101,7 +101,7 @@ class BarReader:
         spec = FREQUENCY_TO_BAR_SPEC.get(frequency.lower())
         if spec is None:
             return None
-        base = symbol.strip().upper().replace(".", "-").replace(" ", "-")
+        base = symbol.strip().upper().replace(".", "-").replace(" ", "-").replace("&", "_")   # "M&M" -> "M_M"
         venue = exchange.strip().upper()
         names = [base, f"^{base}"]
         if self._sync_config_path:

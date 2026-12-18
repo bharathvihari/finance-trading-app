@@ -20,6 +20,7 @@ from psycopg2.extras import execute_values
 from jobs.common import connect_postgres, filter_symbols, job_logger, load_sync
 
 from app.core.config import settings
+from data_sync.india import india_instruments
 from data_sync.jsonl_logger import JsonlLogger
 from data_sync.yahoo_fallback import yahoo_ticker
 
@@ -61,6 +62,7 @@ def fetch_events_for_symbol(
     asset_class: str,
     logger: JsonlLogger,
     yf_symbol: str | None = None,
+    currency: str = "USD",
 ) -> list[tuple]:
     rows: list[tuple] = []
     now = datetime.now(timezone.utc)
@@ -75,8 +77,8 @@ def fetch_events_for_symbol(
             for ts, amount in divs.items():
                 ev_date = ts.date() if hasattr(ts, "date") else ts
                 rows.append((symbol, exchange, asset_class, "dividend",
-                             ev_date, float(amount), "USD",
-                             f"Dividend ${amount:.4f}", now))
+                             ev_date, float(amount), currency,
+                             f"Dividend {currency} {amount:.4f}", now))
 
         # Splits
         splits = ticker.splits
@@ -130,6 +132,23 @@ def run_fetch_events(symbols_filter: list[str] | None = None) -> None:
                 yf_symbol=yahoo_ticker(item),
             )
             total += _upsert_events(conn, rows)
+
+        # Indian stocks (ADR-020): Yahoo "RELIANCE.NS"; Yahoo lists bonus issues as splits, which is
+        # what the chart adjustment needs for NSE's unadjusted prices.
+        if cfg.india.enabled:
+            for item in india_instruments(cfg.india):
+                if item.asset_class != "equity" or (
+                        symbols_filter and item.symbol not in {s.strip().upper() for s in symbols_filter}):
+                    continue
+                rows = fetch_events_for_symbol(
+                    symbol=item.symbol,
+                    exchange=item.exchange,
+                    asset_class=item.asset_class,
+                    logger=logger,
+                    yf_symbol=item.yahoo,
+                    currency="INR",
+                )
+                total += _upsert_events(conn, rows)
 
         print(f"fetch_events complete: {total} event rows upserted.")
         logger.log("job_end", total_rows=total)
