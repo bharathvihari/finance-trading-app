@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,6 +79,23 @@ class SyncState:
             run.last_success_utc = utc_now_iso()
 
 
+# On Windows a file cannot be replaced while another process has it open, and the
+# dashboard's data health widget reads sync_state.json. Retry briefly instead of failing.
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_SECONDS = 0.25
+
+
+def _replace_with_retry(src: str, dst) -> None:
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(REPLACE_WAIT_SECONDS)
+
+
 class SyncStateStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -107,7 +125,7 @@ class SyncStateStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2, sort_keys=False)
-            os.replace(tmp_name, self.path)
+            _replace_with_retry(tmp_name, self.path)
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)

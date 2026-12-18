@@ -45,6 +45,9 @@ class FakeRecorder:
     def peek(self) -> list[IbError]:
         return list(self.pending[0]) if self.pending else []
 
+    def peek_connectivity_lost(self) -> bool:
+        return False
+
 
 class FakeHistoricClient:
     """Serves weekday bars between `available_from` and `available_to`."""
@@ -513,3 +516,85 @@ def test_unanswered_year_is_asked_in_pieces_and_walk_continues(harness, monkeypa
     assert dead not in stored  # the unanswered stretch stays blank (Yahoo had nothing here)
     missing = [d for d in fake.available if d not in stored]
     assert 0 < len(missing) <= 70  # only about one 3-month piece is lost
+
+
+def test_missing_market_data_subscription_is_a_permission_error() -> None:
+    from data_sync.ib_errors import IbErrorKind, classify
+
+    msg = ("Historical Market Data Service error message:The required market data packages are not subscribed. "
+           "Please login with live username to Portal to subscribe")
+    assert classify(162, msg) is IbErrorKind.NO_PERMISSION  # not retried; instrument reported unavailable
+
+
+# --- reconnect after IB Gateway drops its link to IBKR (2026-12-18) ---
+
+
+def _fake_reconnects(sync, monkeypatch, succeed_after: int | None):
+    """Swap connect/close for fakes; connect works from attempt `succeed_after` (None: never)."""
+    from data_sync import sync as sync_mod
+
+    monkeypatch.setattr(sync_mod, "RECONNECT_POLL_SECONDS", 0)
+    client = sync._client
+    attempts = {"n": 0}
+
+    async def close():
+        sync._client = None
+
+    async def connect():
+        attempts["n"] += 1
+        if succeed_after is None or attempts["n"] < succeed_after:
+            raise sync_mod.SyncError("Could not connect to TWS at 127.0.0.1:4002")
+        sync._client = client
+
+    monkeypatch.setattr(sync, "close", close)
+    monkeypatch.setattr(sync, "connect", connect)
+    return attempts
+
+
+def test_connection_drop_waits_for_reconnect_and_retries_the_stock(harness, monkeypatch) -> None:
+    sync, store, universe, bar_type, fake = harness
+    _finished_history(sync, store, bar_type)
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    original = fake.request_bars
+    calls = {"n": 0}
+
+    async def drops_once(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            sync._recorder.pending.append([IbError(-1, 1100, "Connectivity between IBKR and Trader Workstation has been lost.")])
+            return []
+        return await original(**kwargs)
+
+    fake.request_bars = drops_once
+    attempts = _fake_reconnects(sync, monkeypatch, succeed_after=2)  # first reconnect attempt fails
+    summary = asyncio.run(sync.backfill(universe))
+
+    assert attempts["n"] == 2
+    assert summary.instruments_ok == 1 and summary.instruments_failed == 0
+    assert summary.bars_written == 5  # the stock was tried again and topped up
+
+
+def test_connection_that_never_returns_still_stops_the_run(harness, monkeypatch) -> None:
+    from data_sync import sync as sync_mod
+
+    sync, store, universe, bar_type, fake = harness
+    _finished_history(sync, store, bar_type)
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    monkeypatch.setattr(sync_mod, "RECONNECT_WAIT_SECONDS", 0.05)
+
+    async def lost(**kwargs):
+        sync._recorder.pending.append([IbError(-1, 1100, "Connectivity between IBKR and Trader Workstation has been lost.")])
+        return []
+
+    fake.request_bars = lost
+    _fake_reconnects(sync, monkeypatch, succeed_after=None)
+    with pytest.raises(sync_mod.SyncError, match="Connection to TWS lost"):
+        asyncio.run(sync.backfill(universe))
+
+
+def test_connectivity_restored_messages_are_not_failures() -> None:
+    from data_sync.ib_errors import IbErrorKind, classify
+
+    assert classify(1102, "Connectivity between IBKR and Trader Workstation has been restored - data maintained.") is IbErrorKind.INFO
+    assert classify(1101, "Connectivity between IBKR and Trader Workstation has been restored - data lost.") is IbErrorKind.INFO
+    assert classify(1100, "Connectivity between IBKR and Trader Workstation has been lost.") is IbErrorKind.CONNECTIVITY

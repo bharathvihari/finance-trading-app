@@ -112,7 +112,11 @@ universe:
   equities:
     NASDAQ:
       priority_symbols: [QQQ, NVDA, AAPL, MSFT, AMZN, GOOGL, GOOG, AVGO, META, TSLA, WMT, ASML, MU, AMD, COST, NFLX, PLTR, INTC, CSCO, LRCX, AMAT, KLAC, LIN, TMUS, PEP, TXN, AMGN, ADI, ARM, GILD, SHOP, ISRG, APP, BKNG, PDD, HON, QCOM, PANW, WDC, STX, MRVL, SBUX, VRTX, INTU, CRWD, CEG, CMCSA, MAR, ADBE, MELI, SNPS, CDNS, ABNB, ADP, CSX, DASH, REGN, ORLY, MNST, MDLZ, ROST, AEP, MPWR, CTAS, WBD, PCAR, FTNT, BKR, MSTR, NXPI, FAST, FER, ADSK, EA, FANG, XEL, EXC, IDXX, PYPL, ODFL, DDOG, CCEP, MCHP, ALNY, TRI, TTWO, ROP, KDP, GEHC, PAYX, AXON, CPRT, WDAY, INSM, CHTR, CTSH, DXCM, VRSK, ZS, TEAM, CSGP]
-      symbols: [SNDK, LITE, TER, EBAY, CRWV, ESLT, NBIS, FISV, UAL, KMB, 'ON', EXPE, GFS, FLEX, ALAB, NTRA, RVMD, STLD, CASY, CRDO, FTAI, BIIB, UTHR, VRSN, ULTA, ASTS, ARGX, TSCO, WWD, ZM, JBHT, EXE, RGLD, CHRW, MDB, RPRX, ROIV, RIVN, DLTR, MTSI, NTAP, ILMN, FSLR, FWONK, SMMT, INCY, EVRG, AFRM, LULU, LNT, FFIV, SSNC, CDW, SMCI, TLN, GRAB, PTC, NXT, TRMB, IREN, NDSN, JD, ASND, BBIO, LOGI, MEDP, CHKP, PODD, LECO, AKAM, BIDU, COO, TCOM, NBIX, RYAAY, FOX, KTOS, FOXA, PSKY, IONS, DPZ, OKTA, GEN, MDGL, GH, SNY, BNTX, ZBRA, WYNN, DKNG, NTNX, TTD, TEM, NWSA, AVAV, ICLR, DOCU, Z, HTHT, LLYVK, NWS, LLYVA, ZG, FWONA, AGPXX]
+      symbols: [SNDK, LITE, TER, EBAY, CRWV, ESLT, NBIS, FISV, UAL, KMB, 'ON', EXPE, GFS, FLEX, ALAB, NTRA, RVMD, STLD, CASY, CRDO, FTAI, BIIB, UTHR, VRSN, ULTA, ASTS, ARGX, TSCO, WWD, ZM, JBHT, EXE, RGLD, CHRW, MDB, RPRX, ROIV, RIVN, DLTR, MTSI, NTAP, ILMN, FSLR, FWONK, SMMT, INCY, EVRG, AFRM, LULU, LNT, FFIV, SSNC, CDW, SMCI, TLN, GRAB, PTC, NXT, TRMB, IREN, NDSN, JD, ASND, BBIO, LOGI, MEDP, CHKP, PODD, LECO, AKAM, BIDU, COO, TCOM, NBIX, RYAAY, FOX, KTOS, FOXA, PSKY, IONS, DPZ, OKTA, GEN, MDGL, GH, SNY, BNTX, ZBRA, WYNN, DKNG, NTNX, TTD, TEM, NWSA, AVAV, ICLR, DOCU, Z, HTHT, LLYVK, NWS, LLYVA, ZG, FWONA, AGPXX,
+                # added 2026-12-18 (rest of S&P 500, more large caps, growth names, ETFs; exchange as IB reports it)
+                ALGN, APA, ACGL, CINF, CME, COIN, ECHO, EQIX, ERIE, GM, HAS, HSIC, HLT, HONA, HST, HBAN,
+                IBKR, JKHY, MRNA, NDAQ, NTRS, PFG, REG, HOOD, SBAC, SWKS, TROW, VTRS, WTW, SOFI, UPST, TLT,
+                IEF, SMH, SOXX]
     NYSE:
       priority_symbols: [BRK.B, JPM, KHC, AZN]   # KHC moved from NASDAQ (IB lists it on NYSE); AZN from the work-machine list, NYSE at IB
       symbols: [V, KO,
@@ -120,12 +124,37 @@ universe:
                 UNH, XOM, LLY, MA, HD, PG, JNJ, ORCL, BAC, ABBV, CVX, MRK, CRM, WFC, MCD, ABT,
                 IBM, GE, DIS, CAT, GS, MS, NOW, ACN, TMO, VZ, T, NEE, PM, RTX, AXP, SPGI,
                 UBER, BX, C, BLK, SCHW, LOW, UNP, DE, BA, NKE, PFE, DHR, COP, LMT, SYK, ETN,
-                TJX, BSX, ANET, MO, DUK, SO, UPS, PGR]
+                TJX, BSX, ANET, MO, DUK, SO, UPS, PGR,
+                # added 2026-12-18 (rest of S&P 500, more large caps, growth names, ETFs; exchange as IB reports it)
+                MMM, AOS, AFL, A, APD, ALB, ARE, ALLE, ALL, AMCR, AEE, AIG, AMT, AWK, AMP, AME,
+                APH, AON, APO, APTV, ADM, ARES, AJG, AIZ, ATO, AZO, AVY, BALL, BAX, BDX, BBY, XYZ,
+                BE, BNY, BMY, BR, BRO, BF.B, BG, BXP, CPT, COF, CAH, CCL, CARR, CVNA, CBRE, COR,
+                CNC, CNP, CF, CRL, CMG, CB, CHD, CIEN, CI, CFG, CLX, CMS, COHR, CL, FIX, ED,
+                STZ, GLW, CPAY, CRH, CCI, CMI, CVS, DRI, DVA, DECK, DELL, DAL, DVN, DLR, DG, D,
+                DOV, DOW, DHI, DTE, DD, ECL, EIX, EW, ELV, EME, EMR, ETR, EOG, EQT, EFX, ESS,
+                EL, EG, P, ES, EXPD, EXR, FDS, FICO, FRT, FDX, FDXF, FERG, FIS, FITB, FE, F,
+                FTV, BEN, FCX, GRMN, IT, GEV, GNRC, GD, GIS, GPC, GPN, GL, GDDY, HAL, HIG, HCA,
+                DOC, HSY, HPE, HRL, HWM, HPQ, HUBB, HUM, HII, IEX, ITW, IR, ICE, IFF, IP, IVZ,
+                INVH, IQV, IRM, JBL, J, JCI, KEY, KEYS, KIM, KMI, KKR, KR, LHX, LH, LVS, LDOS,
+                LEN, LII, LYV, L, LYB, MTB, MPC, MRSH, MLM, MAS, MKC, MCK, MDT, MET, MTD, MGM,
+                MAA, MCO, MOS, MSI, MSCI, NEM, NI, NSC, NOC, NCLH, NRG, NUE, NVR, OXY, OMC, OKE,
+                OTIS, PKG, PH, PNR, PCG, PSX, PNW, PNC, PPG, PPL, PLD, PRU, PEG, PSA, PHM, Q,
+                PWR, DGX, RL, RJF, RDDT, O, RF, RSG, RMD, RVTY, RKT, ROK, ROL, RCL, SLB, SRE,
+                SN, SHW, SPG, SKYD, SJM, SW, SNA, SOLV, LUV, SWK, STT, STE, SYF, SYY, TPR, TRGP,
+                TGT, TEL, TDY, TPL, TXT, TKO, TT, TDG, TRV, TFC, TWLO, TYL, TSN, USB, UDR, URI,
+                UHS, VLO, VEEV, VTR, VLTO, VRT, VICI, VST, VMRK, VMC, VYLR, WRB, GWW, WAB, WM, WAT,
+                WEC, WELL, WST, WY, WSM, WMB, XYL, YUM, ZBH, ZTS, SNOW, NET, RBLX, U, PINS, SNAP,
+                SPOT, ETSY]
     ARCA:
       # Main US ETF (S&P 500). QQQ (Nasdaq-100) is in the NASDAQ group because Nasdaq lists it.
       priority_symbols: [SPY]
       # SPDR sector ETFs, Russell 2000 (IWM) and Dow (DIA), added 2026-12-18.
-      symbols: [XLK, XLF, XLE, XLV, XLY, XLP, XLI, XLB, XLU, XLRE, XLC, IWM, DIA]
+      symbols: [XLK, XLF, XLE, XLV, XLY, XLP, XLI, XLB, XLU, XLRE, XLC, IWM, DIA,
+                # Bonds, gold/silver, international and broad-market ETFs, added 2026-12-18
+                HYG, LQD, GLD, SLV, EFA, EEM, VEA, VOO, VTI, AGG]
+    BATS:
+      # Cboe BZX-listed: Cboe Global Markets itself and ARK Innovation ETF, added 2026-12-18.
+      symbols: [CBOE, ARKK]
   # Daily bars only. Adding a symbol here: the next sync run downloads its full history.
   # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
   # AGPXX is a money market fund. They stay listed and are reported as unresolved.

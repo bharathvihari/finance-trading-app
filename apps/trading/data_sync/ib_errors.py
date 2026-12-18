@@ -25,7 +25,9 @@ class IbErrorKind(str, Enum):
 
 # Informational "data farm connection is OK/broken" style codes.
 _INFO_CODES = {2100, 2103, 2104, 2105, 2106, 2107, 2108, 2119, 2137, 2150, 2158, 2168, 2169}
-_CONNECTIVITY_CODES = {1100, 1101, 1102, 10182, 504, 502, 10197}
+_CONNECTIVITY_CODES = {1100, 10182, 504, 502, 10197}
+# 1101/1102: "Connectivity between IB and TWS has been restored". Good news, not a failure.
+_RESTORED_CODES = {1101, 1102}
 
 
 @dataclass(frozen=True)
@@ -41,7 +43,7 @@ class IbError:
 
 def classify(code: int, message: str) -> IbErrorKind:
     text = (message or "").lower()
-    if code in _INFO_CODES or 2100 <= code < 2200:
+    if code in _INFO_CODES or code in _RESTORED_CODES or 2100 <= code < 2200:
         return IbErrorKind.INFO
     if code in _CONNECTIVITY_CODES:
         return IbErrorKind.CONNECTIVITY
@@ -54,7 +56,7 @@ def classify(code: int, message: str) -> IbErrorKind:
     if code == 162:
         if "pacing" in text:
             return IbErrorKind.PACING
-        if "permission" in text or "not allowed" in text or "subscription" in text:
+        if "permission" in text or "not allowed" in text or "subscription" in text or "not subscribed" in text:
             return IbErrorKind.NO_PERMISSION
         if "no data" in text or "returned no data" in text or "no historical data" in text:
             return IbErrorKind.NO_DATA

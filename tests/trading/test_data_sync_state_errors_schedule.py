@@ -106,3 +106,29 @@ def test_after_sync_ibkr_import_only_when_turned_on() -> None:
     steps = after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(import_ibkr=True)))
     assert [name for name, _ in steps] == ["fetch_events", "import_ibkr"]
     assert steps[1][1][-3:] == ["-m", "jobs.import_trades", "ibkr"]
+
+
+def test_state_save_retries_while_file_is_locked(tmp_path, monkeypatch) -> None:
+    """Windows: replacing sync_state.json fails while another process reads it."""
+    import os as _os
+
+    from data_sync import state as state_mod
+
+    store = state_mod.SyncStateStore(tmp_path / "sync_state.json")
+    st = store.load()
+    st.instrument("AAPL.NASDAQ").history_complete = True
+    real_replace = _os.replace
+    calls = {"n": 0}
+
+    def locked_twice(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(state_mod.os, "replace", locked_twice)
+    monkeypatch.setattr(state_mod, "REPLACE_WAIT_SECONDS", 0.0)
+    store.save(st)
+    assert calls["n"] == 3
+    assert store.load().instrument("AAPL.NASDAQ").history_complete is True
+    assert not list(tmp_path.glob(".sync_state-*.tmp"))  # temp file cleaned up

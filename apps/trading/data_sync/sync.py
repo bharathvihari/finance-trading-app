@@ -51,6 +51,17 @@ MAX_REPAIR_SPAN_DAYS = 362
 # When a one-year history window gets no answer, it is asked again in this many pieces.
 QUARTER_PIECES = 4
 QUARTER_DAYS = 92
+# After IB Gateway loses its link to IBKR (error 1100) or the socket drops, keep trying to
+# reconnect for this long before giving up. The gateway usually recovers within seconds.
+RECONNECT_WAIT_SECONDS = 300
+RECONNECT_POLL_SECONDS = 15
+# Reconnects allowed for one stock before the run gives up (stops a flapping link looping).
+RECONNECTS_PER_INSTRUMENT = 2
+
+
+def _is_connection_loss(exc: Exception) -> bool:
+    text = str(exc)
+    return "Connection" in text or "connect" in text.lower()
 
 
 @dataclass
@@ -199,6 +210,56 @@ class NautilusIbSync:
                 f"'Enable ActiveX and Socket Clients' on and 127.0.0.1 trusted?"
             ) from exc
         self.log.log("connected", host=tws.host, port=tws.port)
+
+    async def _backfill_with_reconnect(self, item: UniverseInstrument, now: pd.Timestamp, force: bool) -> None:
+        """Back-fill one stock; if the IB connection drops, wait for it and try the stock again."""
+        reconnects = 0
+        while True:
+            try:
+                await self._backfill_instrument(item, now, force)
+                return
+            except SyncError as exc:
+                if not _is_connection_loss(exc) or reconnects >= RECONNECTS_PER_INSTRUMENT:
+                    raise
+                reconnects += 1
+                self.log.log("connection_lost", instrument_id=item.instrument_id.value, error=str(exc), attempt=reconnects)
+                self.save_state()
+                if not await self.wait_for_reconnect(item):
+                    raise
+
+    async def wait_for_reconnect(self, probe: UniverseInstrument) -> bool:
+        """Reconnect to IB Gateway, retrying for up to RECONNECT_WAIT_SECONDS.
+
+        A fresh socket is not enough: while the gateway has lost IBKR (error 1100) it still
+        accepts API connections, so each attempt also asks IB for one contract and only
+        counts as recovered when IB answers.
+        """
+        started = time.monotonic()
+        attempt = 0
+        while time.monotonic() - started < RECONNECT_WAIT_SECONDS:
+            attempt += 1
+            await self.close()
+            await asyncio.sleep(RECONNECT_POLL_SECONDS)
+            try:
+                await self.connect()
+                self._recorder.drain()
+                found = await asyncio.wait_for(
+                    self._client.request_instruments(contracts=[probe.to_ib_contract()]),
+                    timeout=self.cfg.tws.connect_timeout_seconds,
+                )
+                if self._recorder.peek_connectivity_lost():
+                    found = []
+                self._recorder.drain()
+            except Exception as exc:  # noqa: BLE001 - any failure means "not back yet"
+                self.log.log("reconnect_attempt_failed", attempt=attempt, error=str(exc))
+                continue
+            if found:
+                self.log.log("reconnected", attempts=attempt, waited_seconds=round(time.monotonic() - started))
+                return True
+            self.log.log("reconnect_attempt_failed", attempt=attempt, error="IB did not answer the probe")
+        await self.close()
+        self.log.log("reconnect_gave_up", waited_seconds=round(time.monotonic() - started))
+        return False
 
     async def close(self) -> None:
         if self._client is None:
@@ -473,7 +534,7 @@ class NautilusIbSync:
                 summary.instruments_unresolved += 1
                 continue
             try:
-                await self._backfill_instrument(item, now, force)
+                await self._backfill_with_reconnect(item, now, force)
                 summary.instruments_ok += 1
             except InstrumentUnavailable as exc:
                 st.unresolved = True
