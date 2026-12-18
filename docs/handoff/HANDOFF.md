@@ -22,6 +22,18 @@ Numbers only go up; finished tasks move to "Done" at the bottom (newest first) s
 
 ## Open
 
+### H-006 Create the money ledger tables and set up the accounts
+- **For:** home      **Status:** open      **Added:** 2026-12-18 by work
+- **Why:** the money ledger and the real return (ADR-023, `docs/ledger.md`) were written on the work laptop, which has no Postgres; the tables and a first real use need the home database.
+- **Steps:**
+  1. `git pull`, then `pip install -r apps/api/requirements.txt` (new: `pyxirr`) in the API's environment, and rebuild the API container if it runs in Docker.
+  2. Create the tables: `docker compose exec -T postgres psql -U trading_user -d trading_app < ../data/postgres/init/008_ledger.sql`.
+  3. With the owner: add the people (Me in USD; Father and Wife in INR), the ADCB bank account (AED), and the brokers IBKR, eToro and Sarwa (USD), each with its opening date and balance (`docs/ledger.md` section 2). The owner chooses the dates.
+  4. Enter one real transfer from ADCB to IBKR (AED sent, USD received) and run `python -m jobs.ledger show`.
+  5. Open FINOS Workspace, "Money" tab: the three widgets show the person's accounts.
+- **Done when:** `show` lists the accounts with the right balances; the transfer shows a transfer cost; the "Real return (XIRR)" widget shows put in, worth now and an XIRR for IBKR; the full test suite passes (`python -m pytest tests -q`).
+- **Result:**
+
 ### H-001 Install the new packages and the Google Sheet settings
 - **For:** home      **Status:** open      **Added:** 2026-12-18 by work
 - **Why:** live prices now use a Google Sheet as the last backup (ADR-021); it needs `google-auth` and the robot account's key file.
@@ -73,6 +85,29 @@ Numbers only go up; finished tasks move to "Done" at the bottom (newest first) s
 - **Result:**
 
 ---
+
+## Next steps (not yet tasks for a machine)
+
+The plan after the open tasks above, in order. When one is started, it becomes an `H-` task (or is built on the
+work laptop) and leaves this list.
+
+1. **Owner: download sample statements** and share them (they stay outside git):
+   - IBKR: add the "Cash Transactions" and "Cash Report" sections to the Flex query, then one statement;
+   - eToro account statement (.xlsx) with deposits, withdrawals and dividends;
+   - Sarwa statement (trades and cash);
+   - Zerodha (father's and wife's): Console tradebook and funds statement (ledger) as CSV;
+   - mutual funds: the CAMS/KFintech consolidated statement (CAS) PDF and its password.
+2. **Statement importers for the money side** (work laptop, from the samples): IBKR cash movements and reported
+   cash into the ledger (deposits arrive from "In transit"), then eToro, Sarwa, Zerodha (trades + funds), and the
+   CAS PDF with `casparser` (mutual fund buys, redemptions, dividends).
+3. **Mutual fund prices:** daily NAVs from AMFI (free) into the catalog, so funds are valued like stocks.
+4. **Stock and tag returns widget:** XIRR of one stock, several stocks or tagged trades ("any"/"all" tags),
+   grouped by stock, tag or portfolio; the maths is ready in `apps/api/app/lib/returns.py`.
+5. **Fixed deposits as investment accounts** with their own return (today they count as money taken out).
+6. **Father's and wife's accounts:** people "Father" and "Wife" (INR), their Zerodha brokers and Indian banks,
+   filled from step 2.
+7. Small things: decide whether to delete the old `remove-old-sync` branch on GitHub; sign up for the free
+   Alpaca and Finnhub keys (H-005).
 
 ## Done
 

@@ -48,6 +48,7 @@ Every decision after the initial ones is recorded as an ADR in `docs/adr/`.
 | 020 | 2026-12-18 | Indian stocks: history from NSE's public archive of daily files, newest days from Yahoo each night; same catalog, INR, adjusted at read time |
 | 021 | 2026-12-18 | Free live-price chain: IBKR, Alpaca, Finnhub, Yahoo, then a Google Sheet (GOOGLEFINANCE) as last backup |
 | 022 | 2026-12-18 | Spot gold (IBKR, backup gold-api.com) and dollar-rupee (Fed, Yahoo, ECB) stored daily in the catalog |
+| 023 | 2026-12-18 | Double-entry money ledger (own Postgres tables, Beancount's rules, people kept apart) and the real return as XIRR of the money from the banks |
 
 ### Smaller decisions (2026-12-16)
 - Daily bars only, unadjusted, regular trading hours; only the instruments listed in `config/nautilus_sync.yaml`.

@@ -12,7 +12,7 @@ from datetime import datetime
 
 from psycopg2.extras import execute_values
 
-SOURCES = ("manual", "ibkr", "etoro")
+SOURCES = ("manual", "ibkr", "etoro", "sarwa", "zerodha", "cas")   # 007 + 008_ledger.sql
 
 
 def user_trades(conn, user_id: str, portfolio_id: str | None = None) -> list[dict]:

@@ -44,19 +44,27 @@ Build a personal-first finance trading platform that can scale to multi-user usa
   - widgets: portfolio value over time vs money put in, each stock's buys/sells on its chart (quantity and amount per
     date), and a list of all trades;
   - pending: cash dividends and deposits in the profit figures; eToro parser to be checked on the owner's first file.
-- Money moved between rupees and dollars (pending; owner's decision 2026-12-18):
-  - every transfer from an Indian account to a dollar account is recorded with what really happened: rupees
-    sent, dollars received, the bank's actual rate, and every charge (bank transfer fee, remittance charges,
-    GST on the conversion, broker deposit fee, tax collected at source if any);
-  - the market rate for that day comes from the stored `USDINR.FX` series (ADR-022), so each transfer shows its
-    cost against the market rate: the rate margin plus the charges, in rupees and in percent;
-  - the true cost of an investment counts the rupees that actually left the Indian account, charges included;
-    a "market rate" view (no charges) can be shown next to it for comparison.
-  - The investment date and price are always the executed trade's, taken from the broker's trade records
-    (IBKR Flex, eToro statement), never the day the money was sent. A fund order placed on a non-trading day
-    executes on the next trading day at that day's price; the broker's record already shows that date and
-    price, so no weekend/holiday rule is needed. The rate used for that trade is the stored `USDINR.FX`
-    rate of the execution date.
+- Returns: XIRR and annual return (owner's decision 2026-12-18, replaces the earlier rupee-transfer notes;
+  ledger and account return built, ADR-023, docs/ledger.md; tables created on the home laptop). The owner lives
+  in the UAE.
+  - Money ledger (double entry): people kept apart (the owner; his father and wife with Indian accounts);
+    banks (ADCB in AED; Indian banks in INR), brokers (IBKR, eToro, Sarwa in USD; Zerodha in INR; mutual
+    funds), each broker's cash, money on its way and holdings; dividends, tax withheld, fees, transfer costs.
+    Every account starts with an opening balance on a chosen date. Money from outside lands in a bank first.
+  - Pending: statement importers for the money side (IBKR cash section, eToro, Sarwa, Zerodha, the
+    CAMS/KFintech mutual fund statement) once the owner shares sample files; a widget for stock/tag returns;
+    fixed deposits as their own investment account.
+  - Account return ("my real return"): cash flows are the money the owner put in and took out of each
+    broker account, on the dates of those deposits and withdrawals, not the trade dates. For every deposit
+    the owner enters the total cost (everything it cost, charges included) and its date; the end value is
+    the account's value today (holdings at market price plus cash). XIRR and annual return per account
+    (IBKR, eToro, ...) and for all accounts together.
+  - Stock return ("how did this pick do"): cash flows are the executed trades from the broker records: each
+    buy (money out) and sell (money in) on its execution date, dividends received, and the value of the
+    shares still held today. XIRR and annual return for one stock or any chosen group of stocks, or for the
+    trades carrying chosen tags (any or all of them); a tag goes on a stock (all its trades) or on one trade.
+  - The execution date and price always come from the broker's trade records (IBKR Flex, eToro statement);
+    a fund order placed on a non-trading day already shows the next trading day's date and price there.
 
 ## 4. Trading Requirements (Partially Implemented / Pending Execution Layer)
 - Historical data from IBKR flows through NautilusTrader (IB Gateway, socket API) into the Nautilus catalog,

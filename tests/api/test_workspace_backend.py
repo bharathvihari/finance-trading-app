@@ -111,7 +111,8 @@ def client(catalog_path, sync_config, events, monkeypatch: pytest.MonkeyPatch):
 def test_widgets_and_apps_json(client: TestClient) -> None:
     widgets = client.get("/widgets.json").json()
     assert set(widgets) == {"market_snapshot", "price_chart", "comparison_chart", "market_overview", "portfolio_overview",
-                            "portfolio_history", "stock_trades", "trades_table", "data_health"}
+                            "portfolio_history", "stock_trades", "trades_table", "account_returns",
+                            "ledger_balances", "account_history", "data_health"}
     assert all(w["type"] == "html" and w["raw"] for w in widgets.values())
     apps = client.get("/apps.json").json()
     placed = {item["i"] for tab in apps[0]["tabs"].values() for item in tab["layout"]}
@@ -214,6 +215,8 @@ class FakeConn:
             def execute(self, sql, params=None): conn.sql.append((sql, params)); self.last = sql
             def fetchone(self): return ("u-1",) if "FROM users" in self.last else None
             def fetchall(self):
+                if any(t in self.last for t in ("ledger_", "balance_checks", "_tags")):
+                    return []
                 if "FROM trades" in self.last:
                     return conn.trades
                 if "FROM broker_positions" in self.last:
@@ -299,6 +302,117 @@ def test_trades_table(portfolio_client: TestClient) -> None:
     assert len(rows) == 3 and rows[0]["date"] == "2024-01-20"
     page = portfolio_client.get("/trades_table").text
     assert "All portfolios: trades" in page and "Held after" in page
+
+
+# Money ledger: "Me" (USD) with ADCB (AED) and IBKR (USD cash, holdings = portfolio p-1 above); "Wife" is apart.
+LEDGER_PEOPLE = [("me", "Me", "USD"), ("wife", "Wife", "INR")]
+LEDGER_ACCOUNTS = [
+    ("a-adcb", "Me", "Me:Bank:ADCB", "bank", "AED", None, None, "ADCB"),
+    ("a-cash", "Me", "Me:IBKR:Cash USD", "cash", "USD", "IBKR", None, None),
+    ("a-transit", "Me", "Me:IBKR:In transit USD", "transit", "USD", "IBKR", None, None),
+    ("a-hold", "Me", "Me:IBKR:Holdings", "holdings", None, "IBKR", "p-1", None),
+    ("a-open", "Me", "Me:Equity:Opening balances", "equity", None, None, None, None),
+    ("a-outside", "Me", "Me:Equity:Money from outside", "equity", None, None, None, None),
+    ("a-cost", "Me", "Me:Expenses:Transfer costs", "expense", None, None, None, None),
+    ("a-div", "Me", "Me:Income:Dividends", "income", None, None, None, None),
+    ("a-gain", "Me", "Me:Income:Realized gains", "income", None, None, None, None),
+    ("w-bank", "Wife", "Wife:Bank:HDFC", "bank", "INR", None, None, None),
+]
+LEDGER_LINES = [   # entry id, date, kind, description, source, external id, account, amount, currency, symbol, exchange
+    ("e1", date(2023, 1, 1), "opening", "Opening balance", "manual", "o1", "a-adcb", 0.0, "AED", None, None),
+    ("e1", date(2023, 1, 1), "opening", "Opening balance", "manual", "o1", "a-open", 0.0, "AED", None, None),
+    ("e2", date(2023, 1, 1), "opening", "Opening balance", "manual", "o2", "a-cash", 0.0, "USD", None, None),
+    ("e2", date(2023, 1, 1), "opening", "Opening balance", "manual", "o2", "a-open", 0.0, "USD", None, None),
+    ("e3", date(2023, 1, 20), "money_in", "Salary", "manual", "m1", "a-adcb", 10000.0, "AED", None, None),
+    ("e3", date(2023, 1, 20), "money_in", "Salary", "manual", "m1", "a-outside", -10000.0, "AED", None, None),
+    ("e4", date(2023, 2, 1), "transfer", "ADCB to IBKR", "manual", "t1", "a-adcb", -3672.5, "AED", None, None),
+    ("e4", date(2023, 2, 1), "transfer", "ADCB to IBKR", "manual", "t1", "a-cash", 995.0, "USD", None, None),
+    ("e4", date(2023, 2, 1), "transfer", "ADCB to IBKR", "manual", "t1", "a-cost", 18.3625, "AED", None, None),
+    ("e5", date(2023, 6, 1), "dividend", "AAPL dividend", "manual", "d1", "a-cash", 2.0, "USD", "AAPL", "NASDAQ"),
+    ("e5", date(2023, 6, 1), "dividend", "AAPL dividend", "manual", "d1", "a-div", -2.0, "USD", "AAPL", "NASDAQ"),
+]
+
+
+class LedgerConn(FakeConn):
+    """FakeConn that also answers the money ledger's queries."""
+    def cursor(self):
+        inner, conn = super().cursor(), self
+
+        class Cur:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def execute(self, sql, params=None): conn.sql.append((sql, params)); self.last = sql; inner.execute(sql, params)
+            def fetchone(self): return inner.fetchone()
+            def fetchall(self):
+                if "FROM ledger_people" in self.last:
+                    return LEDGER_PEOPLE
+                if "FROM ledger_accounts" in self.last:
+                    return LEDGER_ACCOUNTS
+                if "FROM ledger_entries" in self.last:
+                    return LEDGER_LINES
+                if "FROM balance_checks" in self.last:
+                    return [("a-cash", date(2023, 6, 30), -4.0, "USD", "manual")]   # 995 - 1001 + 2
+                return inner.fetchall()
+        return Cur()
+
+
+@pytest.fixture()
+def ledger_client(portfolio_client: TestClient):
+    fake = LedgerConn()
+    app.dependency_overrides[workspace.get_pg] = lambda: fake
+    portfolio_client.fake = fake
+    return portfolio_client
+
+
+def test_money_options(ledger_client: TestClient) -> None:
+    assert ledger_client.get("/person_options").json() == [{"label": "Me (USD)", "value": "Me"},
+                                                            {"label": "Wife (INR)", "value": "Wife"}]
+    values = [o["value"] for o in ledger_client.get("/money_account_options").json()]
+    assert values == ["a-adcb", "a-cash", "a-transit", "w-bank"]
+
+
+def test_account_returns_from_the_ledger(ledger_client: TestClient) -> None:
+    rows = ledger_client.get("/account_returns", params={"person": "Me", "raw": "true"}).json()
+    assert [r["label"] for r in rows] == ["IBKR", "All of Me"]
+    ibkr = rows[0]
+    cash = 995 - 1001 - 350 + (6 * 72 - 1) + 2            # transfer, two buys, the sell, the dividend
+    assert ibkr["put_in"] == pytest.approx(1000)            # 3,672.50 AED left ADCB
+    assert ibkr["value"] == pytest.approx(cash + 19 * 70.45, abs=0.01)
+    assert ibkr["profit"] == pytest.approx(ibkr["value"] - 1000, abs=0.01)
+    assert ibkr["transfer_costs"] == pytest.approx(5.0) and ibkr["dividends"] == pytest.approx(2.0)
+    assert ibkr["first"] == "2023-02-01" and ibkr["end"] == "2024-02-04" and ibkr["xirr_pct"] > 0
+    aed = ledger_client.get("/account_returns", params={"person": "Me", "currency": "AED", "raw": "true"}).json()
+    assert aed[0]["put_in"] == pytest.approx(3672.5) and aed[0]["xirr_pct"] == pytest.approx(ibkr["xirr_pct"], abs=0.01)
+    page = ledger_client.get("/account_returns").text                      # first person by default
+    assert "Me: real return" in page and "XIRR" in page
+    assert "No person called" in ledger_client.get("/account_returns", params={"person": "Bob"}).text
+    wife = ledger_client.get("/account_returns", params={"person": "Wife", "raw": "true"}).json()
+    assert [r["label"] for r in wife] == ["All of Wife"] and wife[0]["put_in"] == 0
+
+
+def test_ledger_balances_and_statement_check(ledger_client: TestClient) -> None:
+    rows = {r["account"]: r for r in
+            ledger_client.get("/ledger_balances", params={"person": "Me", "raw": "true"}).json()}
+    assert rows["Me:Bank:ADCB"]["balance"] == pytest.approx(10000 - 3672.5)
+    assert rows["Me:Bank:ADCB"]["in_report"] == pytest.approx((10000 - 3672.5) / 3.6725, abs=0.01)
+    assert rows["Me:IBKR:Holdings"]["in_report"] == pytest.approx(19 * 70.45, abs=0.01)
+    check = rows["Me:IBKR:Cash USD"]
+    assert check["reported"] == -4.0 and check["difference"] == pytest.approx(0) and check["status"] == "ok"
+    assert "Statement says" in ledger_client.get("/ledger_balances").text
+
+
+def test_account_history_is_a_statement(ledger_client: TestClient) -> None:
+    rows = ledger_client.get("/account_history", params={"account": "a-cash", "raw": "true"}).json()
+    assert [r["kind"] for r in reversed(rows)] == ["opening", "transfer", "trade", "dividend", "trade", "trade"]
+    assert rows[0]["balance"] == pytest.approx(995 - 1001 - 350 + 431 + 2)
+    page = ledger_client.get("/account_history").text                       # defaults to the first cash account
+    assert "Me:IBKR:Cash USD" in page and "Balance after" in page
+    assert ledger_client.get("/account_history", params={"account": "a-hold"}).text.count("Pick a bank") == 1
+
+
+def test_money_widgets_without_a_ledger(portfolio_client: TestClient) -> None:
+    for path in ("/account_returns", "/ledger_balances", "/account_history"):
+        assert "jobs.ledger person add" in portfolio_client.get(path).text
 
 
 def test_unknown_instrument_bad_params_preflight_and_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

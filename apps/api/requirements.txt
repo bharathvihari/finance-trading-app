@@ -18,3 +18,4 @@ exchange_calendars>=4.5
 yfinance>=0.2.50       # latest traded price for the market snapshot (app/lib/live_prices.py)
 google-auth>=2.30     # Google Sheet backup for live prices (app/lib/live_prices.py)
 requests>=2.31
+pyxirr>=0.10          # XIRR for the real return (app/lib/returns.py, ADR-023)
