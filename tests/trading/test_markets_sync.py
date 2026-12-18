@@ -209,3 +209,18 @@ def test_nightly_step_switch() -> None:
 
 def test_close_only() -> None:
     assert close_only({date(2026, 1, 2): 5.0}) == {date(2026, 1, 2): (5.0, 5.0, 5.0, 5.0)}
+
+
+def test_instrument_definitions_are_stored_for_backtests(tmp_path) -> None:
+    """Indian stocks and indices, gold and the rupee get NautilusTrader instrument definitions next to their bars."""
+    from data_sync.instrument_defs import ensure_definitions, gold_definition, india_definition, usdinr_definition
+
+    store = CatalogStore(tmp_path / "catalog")
+    defs = [india_definition("M_M.NSE", "M_M", "equity"), india_definition("^NIFTY50.NSE", "NIFTY50", "index"),
+            gold_definition(), usdinr_definition()]
+    assert ensure_definitions(store, defs) == 4
+    assert ensure_definitions(store, defs) == 0          # written once
+    found = {i.id.value: i for i in store.catalog.instruments()}
+    assert set(found) == {"M_M.NSE", "^NIFTY50.NSE", "XAUUSD.SPOT", "USDINR.FX"}
+    assert str(found["M_M.NSE"].quote_currency) == "INR" and found["USDINR.FX"].price_precision == 4
+    assert str(found["XAUUSD.SPOT"].base_currency) == "XAU"

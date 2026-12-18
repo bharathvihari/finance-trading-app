@@ -135,7 +135,7 @@ def health_rows(universe: list[Instrument], last_dates: dict[str, pd.Timestamp],
             status = "problem" if status == "ok" else status
             notes.append(f"last error: {st['last_error']}")
         if st.get("overlap_mismatch"):
-            source = "Yahoo" if item.exchange in ("NSE", "BSE") else "IB"
+            source = {"NSE": "NSE's file", "BSE": "Yahoo", "FX": "the Fed's rate", "SPOT": "IBKR"}.get(item.exchange, "IB")
             notes.append(f"overlap mismatch {str(st.get('overlap_mismatch_utc') or '')[:10]}: "
                          f"stored days differ from {source} (often a split); re-download this stock")
             status = "check" if status == "ok" else status
@@ -155,6 +155,36 @@ def health_rows(universe: list[Instrument], last_dates: dict[str, pd.Timestamp],
             "notes": "; ".join(notes),
         })
     rows.sort(key=lambda r: (STATUS_ORDER[r["status"]], not r["priority"], r["instrument"]))
+    return rows
+
+
+LIVE_CHECK_FILE = "live_sources_check.json"   # written nightly by scripts/check_live_prices.py --save
+LIVE_CHECK_MAX_AGE_DAYS = 3
+
+
+def live_source_rows(catalog_path: str, now_utc: datetime | None = None) -> list[dict]:
+    """One data health row per live-price source, from the last nightly check; [] if it never ran."""
+    data = _read_json(Path(catalog_path) / LIVE_CHECK_FILE)
+    now_utc = now_utc or utc_now()
+    rows = []
+    for src in data.get("sources") or []:
+        checked = pd.Timestamp(src.get("checked_utc") or data.get("checked_utc"))
+        checked = checked.tz_localize("UTC") if checked.tzinfo is None else checked
+        if not src.get("set_up"):
+            status, note = "check", "not set up: no key in .env"
+        elif not src.get("answered"):
+            status, note = "problem", "no prices" + (f": {src['error']}" if src.get("error") else "")
+        elif src["answered"] < src.get("asked", 0):
+            status, note = "check", f"{src['answered']}/{src['asked']} prices"
+        else:
+            status, note = "ok", f"{src['answered']}/{src['asked']} prices in {src.get('seconds', 0)}s"
+        if (now_utc - checked.to_pydatetime()).days > LIVE_CHECK_MAX_AGE_DAYS:
+            status = "stale" if status == "ok" else status
+            note += f"; last checked {checked.date()}"
+        rows.append({"instrument": f"live:{src['source']}", "label": f"Live prices: {src['source']}",
+                     "exchange": "live", "priority": False, "status": status,
+                     "last_bar": checked.strftime("%Y-%m-%d"), "history_complete": True,
+                     "ib_missing_days": 0, "yahoo_filled_days": 0, "notes": note})
     return rows
 
 

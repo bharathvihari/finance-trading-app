@@ -186,23 +186,80 @@ def test_history_from_nse_files_follows_renames_and_fills_index_years_from_yahoo
     assert len(fake.asked) == asked
 
 
-def test_daily_adds_new_days_and_records_differences(tmp_path) -> None:
-    india = india_config(daily_overlap_days=3)
-    item = next(i for i in india_instruments(india) if i.symbol == "M&M")
-    store = CatalogStore(tmp_path / "catalog")
-    state = IndiaState(tmp_path / "catalog" / "india_state.json")
+def stored_by_day(store, item) -> dict[int, float]:
+    return {pd.Timestamp(b.ts_event, tz="UTC").date().day: b.close.as_double() for b in store.read_bars(item.bar_type())}
+
+
+def test_daily_takes_nse_files_with_yahoo_standing_in_until_nse_has_the_day(tmp_path) -> None:
     from data_sync.india import make_bar
     from data_sync.nse_archive import DayBar
-    store.write_bars([make_bar(item.bar_type(), date(2026, 12, d), DayBar(100, 101, 99, 100 + d, 10))
-                      for d in (14, 15, 16)])
-    frame = yahoo_frame({"2026-12-15": 115.0, "2026-12-16": 58.0, "2026-12-17": 59.0, "2026-12-18": 60.0})
-    # 18 Dec, 11:00 in India: the 18th is still trading, so only the 17th is new.
-    now = datetime(2026, 12, 18, 5, 30, tzinfo=timezone.utc)
-    summary = run_daily(india, store, state, [item], lambda t, s, e: frame, log=lambda *a, **k: None, now_utc=now)
-    days = {pd.Timestamp(b.ts_event, tz="UTC").date().day: b.close.as_double() for b in store.read_bars(item.bar_type())}
-    assert days == {14: 114.0, 15: 115.0, 16: 116.0, 17: 59.0}     # stored days never overwritten
-    assert summary["written"] == {"M_M.NSE": 1} and summary["mismatches"] == ["M_M.NSE"]
-    assert state.instrument("M_M.NSE")["overlap_mismatch"] == [{"day": "2026-12-16", "stored": 116.0, "yahoo": 58.0}]
+    india = india_config(daily_overlap_days=3)
+    items = india_instruments(india)
+    mm = next(i for i in items if i.symbol == "M&M")
+    nifty = next(i for i in items if i.symbol == "NIFTY50")
+    sensex = next(i for i in items if i.symbol == "SENSEX")
+    store = CatalogStore(tmp_path / "catalog")
+    state = IndiaState(tmp_path / "catalog" / "india_state.json")
+    store.write_bars([make_bar(mm.bar_type(), date(2026, 12, d), DayBar(100, 101, 99, 100 + d, 10)) for d in (14, 15, 16)])
+    store.write_bars([make_bar(nifty.bar_type(), date(2026, 12, d), DayBar(1, 1, 1, 26000 + d, 0)) for d in (14, 15, 16)])
+    store.write_bars([make_bar(sensex.bar_type(), date(2026, 12, 16), DayBar(1, 1, 1, 85000, 0))])
+
+    def eq(rows):
+        return zipped(NEW_HEADER + "".join(new_row(s, "EQ", c) for s, c in rows))
+
+    files = {na.SYMBOL_CHANGE_URL: b"NAME,OLD SYMBOL,NEW SYMBOL,EFFECTIVE DATE\n",
+             na.equity_url(date(2026, 12, 15)): eq([("M&M", 115)]),
+             na.equity_url(date(2026, 12, 16)): eq([("M&M", 150)]),        # 150 vs stored 116: a difference
+             na.equity_url(date(2026, 12, 17)): eq([("M&M", 117)]),
+             na.index_url(date(2026, 12, 17)): (INDEX_HEADER + "Nifty 50,x,1,1,1,26017,0,0,-,-,-,-,-\n").encode()}
+    fake = FakeNse(files)
+    archive = na.Archive(tmp_path / "nse", "test-agent", fetch=fake, today=date(2026, 12, 19))
+    yahoo_asked = []
+
+    def yahoo(ticker, start, end):
+        yahoo_asked.append((ticker, start, end))
+        return yahoo_frame({"2026-12-17": 85100.0, "2026-12-18": 85200.0} if ticker == "^BSESN" else
+                           {"2026-12-18": 118.0} if ticker == "M&M.NS" else {"2026-12-18": 26018.0})
+
+    # Saturday 19 Dec morning: Friday the 18th is settled, but NSE's file for it is not there yet.
+    now = datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc)
+    quiet = dict(log=lambda *a, **k: None, now_utc=now)
+    summary = run_daily(india, store, archive, state, [mm, nifty, sensex], yahoo, **quiet)
+    assert stored_by_day(store, mm) == {14: 114.0, 15: 115.0, 16: 116.0, 17: 117.0, 18: 118.0}
+    assert state.instrument("M_M.NSE")["provisional"] == {"2026-12-18": "Yahoo"}
+    assert state.instrument("M_M.NSE")["overlap_mismatch"][0]["day"] == "2026-12-16"   # recorded, not overwritten
+    assert stored_by_day(store, nifty)[17] == 26017.0 and stored_by_day(store, nifty)[18] == 26018.0
+    assert stored_by_day(store, sensex) == {16: 85000.0, 17: 85100.0, 18: 85200.0}    # BSE index: Yahoo
+    assert ("M&M.NS", date(2026, 12, 18), date(2026, 12, 18)) in yahoo_asked
+    assert summary["standins"] == {"M_M.NSE": 1, "^NIFTY50.NSE": 1} and summary["errors"] == []
+
+    # Next night NSE has Friday's file: its close replaces Yahoo's, and the gap is logged.
+    fake.files[na.equity_url(date(2026, 12, 18))] = eq([("M&M", 119)])
+    fake.files[na.index_url(date(2026, 12, 18))] = (INDEX_HEADER + "Nifty 50,x,1,1,1,26018.5,0,0,-,-,-,-,-\n").encode()
+    archive = na.Archive(tmp_path / "nse", "test-agent", fetch=fake, today=date(2026, 12, 20))
+    summary = run_daily(india, store, archive, state, [mm, nifty], yahoo, log=lambda *a, **k: None,
+                        now_utc=datetime(2026, 12, 20, 3, 0, tzinfo=timezone.utc))
+    assert stored_by_day(store, mm)[18] == 119.0 and stored_by_day(store, nifty)[18] == 26018.5
+    assert "provisional" not in state.instrument("M_M.NSE")
+    assert summary["replaced"] == {"M_M.NSE": 1, "^NIFTY50.NSE": 1}
+    assert any(d["day"] == "2026-12-18" and d["stored_from"] == "Yahoo"
+               for d in state.instrument("M_M.NSE")["overlap_mismatch"])
+
+
+def test_daily_keeps_going_with_yahoo_when_nse_refuses(tmp_path) -> None:
+    india = india_config()
+    mm = next(i for i in india_instruments(india) if i.symbol == "M&M")
+    store = CatalogStore(tmp_path / "catalog")
+    state = IndiaState(tmp_path / "catalog" / "india_state.json")
+
+    def refuse(url):
+        raise na.NseRefused("NSE answered 403")
+
+    archive = na.Archive(tmp_path / "nse", "test-agent", fetch=refuse, today=date(2026, 12, 19))
+    summary = run_daily(india, store, archive, state, [mm], lambda t, s, e: yahoo_frame({"2026-12-17": 117.0, "2026-12-18": 118.0}),
+                        log=lambda *a, **k: None, now_utc=datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc))
+    assert summary["nse_refused"] and stored_by_day(store, mm) == {17: 117.0, 18: 118.0}
+    assert set(state.instrument("M_M.NSE")["provisional"]) == {"2026-12-17", "2026-12-18"}
 
 
 def test_today_counts_only_after_the_close_settles() -> None:

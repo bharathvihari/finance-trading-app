@@ -11,9 +11,11 @@ history  NSE's public archive of daily price files (data_sync.nse_archive), from
          followed through NSE's symbol change list (ZOMATO -> ETERNAL). Indices come from NSE's daily index
          files (from about 2012) and, for the years before, from Yahoo. Restartable: a stopped run picks up
          where it left off.
-daily    The newest days from Yahoo ("RELIANCE.NS", "^NSEI") for every Indian stock and index, run by the
-         nightly scheduler after the US sync. The last few stored days are compared with Yahoo's; a
-         difference (usually a split or bonus issue Yahoo has already applied) is recorded, never overwritten.
+daily    The newest days from NSE's own daily files (the official closes), run by the nightly scheduler
+         after the US sync; one stock file and one index file per new trading day. The last few stored days
+         are re-read from the kept files and compared. A trading day whose NSE file is not there yet gets
+         Yahoo's bar as a stand-in ("RELIANCE.NS"), replaced by NSE's figure on a later night. SENSEX (a BSE
+         index, not in NSE's files) comes from Yahoo. Live prices during the day stay with Yahoo / Google.
 status   What is stored per instrument.
 
 Bars are stored as traded, like the IB bars: "RELIANCE.NSE-1-DAY-LAST-EXTERNAL", "^NIFTY50.NSE-...", with
@@ -289,10 +291,144 @@ def run_history(india: IndiaConfig, store: CatalogStore, archive: Archive, state
 
 # --------------------------------------------------------------------------- daily (Yahoo)
 
-def run_daily(india: IndiaConfig, store: CatalogStore, state: IndiaState, items: list[IndiaInstrument],
-              yahoo: YahooFetcher, log: Callable, now_utc: datetime | None = None,
-              bar_spec: str = "1-DAY-LAST") -> dict:
-    """Store the newest days from Yahoo; compare re-read days with what is stored."""
+def expected_sessions(first: date, last: date, nse_holidays: set[date] | None = None) -> list[date]:
+    """Indian trading days in [first, last]: the Bombay calendar minus NSE's own holiday list (weekdays only
+    if the calendar is not available). Diwali Muhurat sessions are not counted (their file is optional)."""
+    try:
+        import exchange_calendars as xcals
+        cal = xcals.get_calendar("XBOM")
+        days = [ts.date() for ts in cal.sessions_in_range(first.isoformat(), last.isoformat())]
+    except Exception:  # noqa: BLE001
+        days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+        days = [d for d in days if d.weekday() < 5]
+    return [d for d in days if d not in (nse_holidays or set())]
+
+
+def run_daily(india: IndiaConfig, store: CatalogStore, archive: Archive, state: IndiaState,
+              items: list[IndiaInstrument], yahoo: YahooFetcher, log: Callable, now_utc: datetime | None = None,
+              bar_spec: str = "1-DAY-LAST", nse_holidays: set[date] | None = None) -> dict:
+    """The newest days from NSE's daily files (the official closes), every night.
+
+    - NSE's file for each day after the newest stored day is downloaded (once; kept in the archive) and the
+      last `daily_overlap_days` stored days are re-read from the kept files and compared.
+    - A trading day whose NSE file is not there yet (or NSE refused) gets Yahoo's bar as a stand-in, listed
+      under "provisional" in the state; NSE's figure replaces it on a later night, and a difference above
+      `mismatch_tolerance_pct` is recorded. Days NSE never publishes keep the stand-in.
+    - Instruments NSE's files do not have (SENSEX, a BSE index; indices without `nse_name`) come from Yahoo.
+    """
+    end = last_settled_day(now_utc)
+    summary: dict = {"written": {}, "errors": [], "mismatches": [], "standins": {}, "replaced": {},
+                     "nse_refused": None}
+    nse_items = [i for i in items if i.asset_class == "equity" or i.nse_name]
+    yahoo_items = [i for i in items if i not in nse_items]
+
+    begin: dict[str, date] = {}
+    for item in nse_items:
+        last = stored_last_day(store, item.bar_type(bar_spec))
+        pending = [date.fromisoformat(d) for d in state.instrument(item.instrument_id).get("provisional", {})]
+        begin[item.instrument_id] = min([(last - timedelta(days=india.daily_overlap_days)) if last else
+                                         end - timedelta(days=india.daily_new_stock_days), *pending])
+
+    rows: dict[tuple[str, date], dict[str, DayBar]] = {}
+    if nse_items:
+        first = min(begin.values())
+        try:
+            changes = archive.symbol_changes() if any(i.asset_class == "equity" for i in nse_items) else []
+        except NseRefused as exc:
+            changes, summary["nse_refused"] = [], str(exc)
+        for kind, parse in (("equities", parse_equity_file), ("indices", parse_index_file)):
+            if not any((i.asset_class == "equity") == (kind == "equities") for i in nse_items):
+                continue
+            for day in candidate_days(first, end):
+                try:
+                    text = archive.day_text(kind, day, download=summary["nse_refused"] is None)
+                except NseRefused as exc:   # stop asking NSE tonight; Yahoo stands in
+                    summary["nse_refused"] = str(exc)
+                    log("india_nse_refused", error=str(exc))
+                    text = None
+                if text is not None:
+                    rows[(kind, day)] = parse(text)
+        archive.save_missing()
+
+    sessions = set(expected_sessions(min(begin.values()) if begin else end, end, nse_holidays))
+    tolerance = india.mismatch_tolerance_pct
+    for item in nse_items:
+        bar_type = item.bar_type(bar_spec)
+        st = state.instrument(item.instrument_id)
+        provisional: dict[str, str] = st.setdefault("provisional", {})
+        kind = "equities" if item.asset_class == "equity" else "indices"
+        start = begin[item.instrument_id]
+        try:
+            nse: dict[date, DayBar] = {}
+            for (k, day), parsed in rows.items():
+                if k != kind or day < start:
+                    continue
+                name = symbol_on(item.symbol, day, changes) if kind == "equities" else item.nse_name
+                if (bar := parsed.get(name)) is not None:
+                    nse[day] = bar
+            stored = {pd.Timestamp(b.ts_event, tz="UTC").date(): b.close.as_double()
+                      for b in store.read_bars(bar_type, pd.Timestamp(start, tz="UTC"), None)}
+            new, replace, differ = [], [], []
+            for day, bar in sorted(nse.items()):
+                old = stored.get(day)
+                if old is None:
+                    new.append(make_bar(bar_type, day, bar))
+                    continue
+                if abs(bar.close / old - 1) * 100 > tolerance:
+                    differ.append({"day": day.isoformat(), "stored": old, "nse": round(bar.close, 4),
+                                   "stored_from": provisional.get(day.isoformat(), "NSE")})
+                if day.isoformat() in provisional:
+                    replace.append(make_bar(bar_type, day, bar))
+                    provisional.pop(day.isoformat())
+            written = store.write_bars(new) if new else 0
+            replaced = store.replace_bars(replace) if replace else 0
+
+            # Trading days still without a bar: Yahoo stands in until NSE's file is there.
+            have = set(stored) | set(nse)
+            gaps = sorted(d for d in sessions if d >= start and d not in have and
+                          d > (min(stored) if stored else start - timedelta(days=1)))
+            standins = 0
+            if gaps:
+                got = frame_day_bars(yahoo(item.yahoo, gaps[0], gaps[-1]), allow_zero_volume=kind == "indices")
+                fill = [make_bar(bar_type, d, got[d]) for d in gaps if d in got]
+                if fill:
+                    standins = store.write_bars(fill)
+                    for bar in fill:
+                        provisional[pd.Timestamp(bar.ts_event, tz="UTC").date().isoformat()] = "Yahoo"
+            if written or replaced or standins:
+                store.consolidate_bars(bar_type)
+            if differ:
+                st.update(overlap_mismatch=differ, overlap_mismatch_utc=utc_now_iso())
+                summary["mismatches"].append(item.instrument_id)
+                log("india_overlap_mismatch", instrument=item.instrument_id, days=differ)
+            if not provisional:
+                st.pop("provisional", None)
+            newest = stored_last_day(store, bar_type)
+            st.update(last_day=newest.isoformat() if newest else None, last_error=None, last_daily_utc=utc_now_iso())
+            summary["written"][item.instrument_id] = written
+            if replaced:
+                summary["replaced"][item.instrument_id] = replaced
+            if standins:
+                summary["standins"][item.instrument_id] = standins
+            log("india_daily_stored", instrument=item.instrument_id, source="NSE", written=written,
+                replaced=replaced, yahoo_standins=standins, last=st["last_day"])
+        except Exception as exc:  # noqa: BLE001
+            st["last_error"] = str(exc)
+            summary["errors"].append(item.instrument_id)
+            log("india_daily_error", instrument=item.instrument_id, error=str(exc))
+
+    yahoo_summary = run_daily_yahoo(india, store, state, yahoo_items, yahoo, log, now_utc, bar_spec)
+    for key in ("errors", "mismatches"):
+        summary[key] += yahoo_summary[key]
+    summary["written"].update(yahoo_summary["written"])
+    state.save()
+    return summary
+
+
+def run_daily_yahoo(india: IndiaConfig, store: CatalogStore, state: IndiaState, items: list[IndiaInstrument],
+                    yahoo: YahooFetcher, log: Callable, now_utc: datetime | None = None,
+                    bar_spec: str = "1-DAY-LAST") -> dict:
+    """Newest days from Yahoo, for instruments NSE's files do not carry (SENSEX); stored days never overwritten."""
     end = last_settled_day(now_utc)
     summary: dict = {"written": {}, "errors": [], "mismatches": []}
     for item in items:
@@ -380,15 +516,19 @@ def main(argv: list[str] | None = None) -> int:
                   + ("  overlap mismatch" if st.get("overlap_mismatch") else ""))
         return 0
 
+    # Instrument definitions next to the bars, so NautilusTrader backtests can load them (instrument_defs).
+    from .instrument_defs import ensure_definitions, india_definition
+    ensure_definitions(store, [india_definition(i.instrument_id, i.instrument_id.rpartition(".")[0].lstrip("^"),
+                                                i.asset_class) for i in items])
     logger = JsonlLogger("india_sync", resolve_path(root, cfg.logging.log_dir), echo=not args.quiet)
     logger.run_id = uuid.uuid4().hex[:12]
     from .yahoo_fallback import fetch_yahoo
     mode = f"india_{args.command}"
     state.run_start(mode)
+    archive = Archive(Path(args.archive) if args.archive else resolve_path(root, cfg.india.archive_dir),
+                      cfg.india.user_agent, cfg.india.request_delay_seconds, log=logger.log)
     try:
         if args.command == "history":
-            archive = Archive(Path(args.archive) if args.archive else resolve_path(root, cfg.india.archive_dir),
-                              cfg.india.user_agent, cfg.india.request_delay_seconds, log=logger.log)
             try:
                 summary = run_history(
                     cfg.india, store, archive, state, items, logger.log,
@@ -402,7 +542,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(str(exc), file=sys.stderr)
                 return 2
         else:
-            summary = run_daily(cfg.india, store, state, items, fetch_yahoo, logger.log, bar_spec=bar_spec)
+            from .nse_holidays import load_holidays
+            summary = run_daily(cfg.india, store, archive, state, items, fetch_yahoo, logger.log, bar_spec=bar_spec,
+                                nse_holidays={d for d in load_holidays() if d.weekday() < 5})
+            if summary.get("nse_refused"):
+                print(f"NSE refused tonight; Yahoo stood in: {summary['nse_refused']}", file=sys.stderr)
         state.run_end(mode, summary)
         logger.log("india_run_end", mode=mode, errors=summary.get("errors"),
                    written=sum((summary.get("written") or {}).values()))

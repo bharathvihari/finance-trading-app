@@ -131,6 +131,6 @@ def test_health_uses_the_indian_trading_day_and_india_state(client: TestClient, 
     assert sh.expected_last_session_india(sh.utc_now()) == pd.Timestamp("2024-11-29")
     rows = {r["instrument"]: r for r in client.get("/data_health", params={"show": "all", "raw": "true"}).json()}
     assert rows["TCS.NSE"]["status"] == "problem"                      # listed, nothing stored
-    assert rows["M_M.NSE"]["status"] == "check" and "differ from Yahoo" in rows["M_M.NSE"]["notes"]
+    assert rows["M_M.NSE"]["status"] == "check" and "differ from NSE's file" in rows["M_M.NSE"]["notes"]
     assert rows["M_M.NSE"]["history_complete"] is True
     assert rows["RELIANCE.NSE"]["status"] == "stale"                   # last stored day 2024-11-16

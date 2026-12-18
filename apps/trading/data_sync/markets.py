@@ -607,6 +607,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     wanted = [args.only] if args.only else [k for k in SERIES if getattr(markets, k).enabled]
+    # Instrument definitions next to the bars, so NautilusTrader backtests can load them (instrument_defs).
+    from .instrument_defs import ensure_definitions, gold_definition, usdinr_definition
+    builders = {"gold": gold_definition, "usdinr": usdinr_definition}
+    ensure_definitions(store, [builders[k](SERIES[k].instrument_id) for k in wanted])
     logger = JsonlLogger("markets_sync", resolve_path(root, cfg.logging.log_dir), echo=not args.quiet)
     logger.run_id = uuid.uuid4().hex[:12]
     mode = f"markets_{args.command}"

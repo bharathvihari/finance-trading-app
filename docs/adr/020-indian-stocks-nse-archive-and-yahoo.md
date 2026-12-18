@@ -69,3 +69,13 @@ Checked on 2026-12-18:
   2023) show as a price drop, because Yahoo does not list them as splits.
 - If NSE changes its archive addresses or formats, the history command reports days without files. The
   nightly Yahoo update is not affected.
+
+## Update 2026-12-18 (same day)
+- The nightly update also uses NSE's daily files (one stock file and one index file per new trading day),
+  not Yahoo: the owner decided NSE's published end-of-day files are meant for download. Yahoo only stands
+  in for a trading day whose NSE file is not there yet (marked "provisional" in india_state.json and
+  replaced by NSE's figure later), and stays the source for SENSEX (a BSE index). Live prices are unchanged
+  (Yahoo, then the Google Sheet); nothing is read from nseindia.com during the day.
+- NSE's trading-holiday list is kept in `config/calendars/nse_holidays.csv` (`data_sync.nse_holidays`).
+- Instrument definitions (Equity / IndexInstrument in INR) are written next to the bars
+  (`data_sync/instrument_defs.py`), so NautilusTrader backtests can load Indian stocks like US ones.

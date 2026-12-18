@@ -26,20 +26,20 @@ Numbers only go up; finished tasks move to "Done" at the bottom (newest first) s
 - **For:** home      **Status:** open      **Added:** 2026-12-18 by work
 - **Why:** live prices now use a Google Sheet as the last backup (ADR-021); it needs `google-auth` and the robot account's key file.
 - **Steps:**
-  1. `git pull`, then `pip install -r apps/api/requirements.txt` in the API's environment (and rebuild the API container if it runs in Docker).
+  1. `git pull`, then `pip install -r apps/api/requirements.txt` in the API's environment (and rebuild the API container if it runs in Docker), and also in the Python the nightly scheduler uses (its new `check_live_sources` step runs `scripts/check_live_prices.py`).
   2. Copy the key file `C:\Vihari\Lanosrep\ClaudePersonal\.secrets\google-sheets-service-account.json` from the work laptop by hand (USB / private drive, never git) to the same kind of private folder on the home laptop.
   3. In the home laptop's `.env` add `MACHINE_ROLE=home`, `LIVE_PRICES_SHEET_ID=1GhAoKMBqXpy3LjFY7-rRpz94EzyYmkr36YDMy3grPNw` and `GOOGLE_SHEETS_KEY_FILE=<path to the copied key file>`.
-- **Done when:** `python scripts/check_live_prices.py` shows the Google Sheet answering 6/6 (and IBKR answering while IB Gateway runs).
+- **Done when:** `python scripts/check_live_prices.py` shows the Google Sheet answering 7/7, gold-api.com 1/1 and Yahoo 7/7 (and IBKR 4/4 while IB Gateway runs: three US prices and spot gold).
 - **Result:**
 
 ### H-002 First fill of the Indian stocks history
 - **For:** home      **Status:** open      **Added:** 2026-12-18 by work
-- **Why:** Indian stocks and indices (ADR-020, `docs/data-sync/india.md`): history from NSE's public archive.
+- **Why:** Indian stocks and indices (ADR-020, `docs/data-sync/india.md`): history from NSE's public archive. The nightly update now also uses NSE's daily files (Yahoo only stands in until NSE publishes a day), and every Indian stock and index gets a NautilusTrader instrument definition so backtests can use it.
 - **Steps:**
   1. `cd apps/trading` then `python -m data_sync.india history` (about 4-5 hours the first time; restartable if stopped).
   2. `python -m data_sync.india status`.
   3. From the repo root: `python -m jobs.fetch_events` (with `PYTHONPATH=apps/workers;apps/trading`), so bonus issues and splits are known for the Indian stocks.
-- **Done when:** `status` shows every Nifty 50 / Next 50 stock and the five indices up to the last Indian trading day, with no errors; the "India (NSE stocks and indices)" group shows in the overview widget.
+- **Done when:** `status` shows every Nifty 50 / Next 50 stock and the five indices up to the last Indian trading day, with no errors; the "India (NSE stocks and indices)" group shows in the overview widget; `python -c "from nautilus_trader.persistence.catalog import ParquetDataCatalog as C; print(len([i for i in C('data/nautilus_catalog').instruments() if i.id.venue.value in ('NSE','BSE')]))"` (from the repo root) prints about 105.
 - **Result:**
 
 ### H-003 First fill of spot gold and the dollar-rupee rate
@@ -50,16 +50,26 @@ Numbers only go up; finished tasks move to "Done" at the bottom (newest first) s
   2. `cd apps/trading` then `python -m data_sync.markets history`, then `python -m data_sync.markets status`.
   3. Write down how far back IBKR's spot gold goes (`ib_first_day` in `data/nautilus_catalog/markets_state.json`).
   4. If gold fails with an IBKR error (for example "no security definition" or "no market data permissions"), record the exact error here and set the task to `blocked`.
-- **Done when:** `USDINR.FX` runs from 1973 to about a week ago (plus Yahoo stand-ins to yesterday), and `XAUUSD.SPOT` runs from IBKR's first day to the last finished gold day; the "Gold and USD/INR" widget group shows both.
+- **Done when:** `USDINR.FX` runs from 1973 to about a week ago (plus Yahoo stand-ins to yesterday), and `XAUUSD.SPOT` runs from IBKR's first day to the last finished gold day; the "Gold and USD/INR" widget group shows both; the catalog has instrument definitions for `XAUUSD.SPOT` and `USDINR.FX` (written by the same run).
 - **Result:**
 
 ### H-004 Restart the nightly scheduler and check the new steps
 - **For:** home      **Status:** open      **Added:** 2026-12-18 by work
-- **Why:** three new nightly steps run after the US sync: `nse_holidays` (asks NSE only in December), `india_daily` and `markets_daily`.
+- **Why:** four new nightly steps run after the US sync: `nse_holidays` (asks NSE only in December), `india_daily` (now from NSE's daily files), `markets_daily` and `check_live_sources` (last).
 - **Steps:**
   1. Restart the nightly scheduler (the "Nautilus sync" logon task, or `python -m data_sync.scheduler`) so it reads the new settings.
-  2. The morning after: look at `data/logs/india_sync/` and `data/logs/markets_sync/` for the newest run, and at the data health widget.
-- **Done when:** both steps ran without errors and data health shows the Indian stocks, gold and USD/INR as ok.
+  2. The morning after: look at `data/logs/india_sync/` (lines `india_daily_stored` with `source: NSE`) and `data/logs/markets_sync/` for the newest run, at `data/nautilus_catalog/live_sources_check.json`, and at the data health widget.
+- **Done when:** the steps ran without errors and data health shows the Indian stocks, gold and USD/INR as ok, plus one "Live prices: <source>" row per source (IBKR, Yahoo, Google Sheet and gold-api.com ok).
+- **Result:**
+
+### H-005 Free Alpaca and Finnhub keys
+- **For:** home (and work, for testing)      **Status:** open      **Added:** 2026-12-18 by work
+- **Why:** two more free live-price backups for US stocks (ADR-021); the code is ready and switches on when the keys are set. The nightly source check then tests them every night.
+- **Steps:**
+  1. Alpaca: sign up at alpaca.markets (free "Basic" market data, IEX), create an API key pair (paper account is enough).
+  2. Finnhub: sign up at finnhub.io and copy the free API key.
+  3. Put them in each laptop's own `.env` (never in git): `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`, `FINNHUB_API_KEY`.
+- **Done when:** `python scripts/check_live_prices.py` shows Alpaca 2/2 and Finnhub 2/2 answered.
 - **Result:**
 
 ---

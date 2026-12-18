@@ -1143,6 +1143,7 @@ def data_health(
     india_expected = sh.expected_last_session_india(now, sh.load_nse_holidays(settings.nautilus_sync_config))
     rows = sh.health_rows(universe, reader.last_bar_dates(), state, expected, DAILY_SUFFIX,
                           expected_by_exchange={v: india_expected for v in INDIAN_VENUES})
+    rows = sh.live_source_rows(settings.nautilus_catalog_path, now) + rows   # nightly source check
     shown = rows if show == "all" else [r for r in rows if r["status"] != "ok"]
     if raw:
         return JSONResponse(shown)

@@ -116,6 +116,11 @@ class AfterSyncConfig(BaseModel):
     # markets_daily: gold (IBKR, backup gold-api.com) and the dollar-rupee rate (Fed, Yahoo, ECB)
     # (python -m data_sync.markets daily, ADR-022). Runs only when `markets.enabled` is also true.
     markets_daily: bool = True
+    # check_live_sources: ask every live-price source (IBKR, Alpaca, Finnhub, Yahoo, Google Sheet,
+    # gold-api.com) a few prices and save the result in <catalog>/live_sources_check.json, shown in the
+    # data health widget, so a broken connection or expired key is noticed early (scripts/check_live_prices.py).
+    # Needs the API's packages (apps/api/requirements.txt) in the scheduler's Python.
+    check_live_sources: bool = True
     timeout_minutes: int = Field(default=30, ge=1)
 
 

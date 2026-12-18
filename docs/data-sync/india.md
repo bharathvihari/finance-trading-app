@@ -106,3 +106,13 @@ update, set `after_sync.india_daily: false`.
   election day, 15 Jan 2026). For 2026 both lists match exactly.
 - Diwali Muhurat: NSE marks Laxmi Pujan with "*" (a one-hour evening session, which can be on a weekend:
   Sunday 8 Nov 2026). The history download also tries those dates, so the session's prices are kept.
+
+## Nightly update from NSE (changed 2026-12-18)
+- `python -m data_sync.india daily` now takes each new trading day from NSE's own daily files (one stock file and
+  one index file per day, kept in `data/nse_archive/`), priority stocks first like the IBKR sync, and re-reads the
+  last few stored days from the kept files to compare.
+- A trading day whose NSE file is not published yet (or a night NSE refuses) gets Yahoo's bar as a stand-in
+  ("provisional" in `india_state.json`); NSE's figure replaces it on a later night and any gap over 0.5% is
+  recorded. SENSEX (BSE) still comes from Yahoo.
+- Instrument definitions for every Indian stock and index are written to the catalog, so NautilusTrader
+  backtests can use them.

@@ -39,3 +39,5 @@ websites show.
   replaced. Days IBKR misses for several nights cannot be filled by the backup (it has no history).
 - Converting old investments needs a rule for weekends and holidays (use the last rate before the day);
   that belongs to the currency-conversion work (requirements items 30-31), not to this storage.
+- Both series get NautilusTrader instrument definitions (CurrencyPair XAU/USD and USD/INR,
+  `data_sync/instrument_defs.py`) so backtests can use them.

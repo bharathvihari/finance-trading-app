@@ -75,6 +75,10 @@ def after_sync_commands(cfg: SyncConfig) -> list[tuple[str, list[str]]]:
         steps.append(("india_daily", [sys.executable, "-m", "data_sync.india", "--quiet", "daily"]))
     if cfg.after_sync.markets_daily and cfg.markets.enabled:
         steps.append(("markets_daily", [sys.executable, "-m", "data_sync.markets", "--quiet", "daily"]))
+    if cfg.after_sync.check_live_sources:   # last: the sync has let go of IB Gateway by then
+        save = resolve_path(repo_root(), cfg.catalog.path) / "live_sources_check.json"
+        steps.append(("check_live_sources", [sys.executable, str(repo_root() / "scripts" / "check_live_prices.py"),
+                                             "--quiet", "--save", str(save)]))
     return steps
 
 

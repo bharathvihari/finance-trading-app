@@ -26,3 +26,10 @@ with Google Sheets as the final backup, using the existing robot (service) accou
 - The sheet is a shared single tab: two callers at the same instant could overwrite each other's rows.
 - Daily bars for missed days still come only from IBKR then Yahoo (the sheet cannot give history).
 - Needs `google-auth` and `requests` in the API requirements and the key file on the home laptop.
+
+## Update 2026-12-18: nightly source check
+- `scripts/check_live_prices.py --save` runs as the last nightly step (`after_sync.check_live_sources`) and asks
+  every source, set up or not, a few prices (US, Indian, gold, rupee). The data health widget shows one
+  "Live prices: <source>" row each (ok / problem / not set up / stale), so a broken connection or an expired
+  key is seen before a widget needs that source. Alpaca and Finnhub join the chain once their free keys are
+  in `.env` (ALPACA_API_KEY_ID, ALPACA_API_SECRET_KEY, FINNHUB_API_KEY).

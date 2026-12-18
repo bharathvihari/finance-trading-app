@@ -185,3 +185,20 @@ def test_universe_lists_gold_and_rupee(tmp_path) -> None:
     items = {i.id: i for i in load_universe(str(cfg))}
     assert items["XAUUSD.SPOT"].asset_class == "commodity" and items["XAUUSD.SPOT"].label == "Gold spot (USD per ounce)"
     assert items["USDINR.FX"].currency == "INR" and items["USDINR.FX"].google == "CURRENCY:USDINR"
+
+
+def test_live_source_rows_from_the_nightly_check(tmp_path) -> None:
+    import json
+    from app.lib import sync_health as sh
+
+    (tmp_path / "live_sources_check.json").write_text(json.dumps({"checked_utc": "2026-12-18T23:00:00+00:00", "sources": [
+        {"source": "Yahoo", "checked_utc": "2026-12-18T23:00:00+00:00", "set_up": True, "asked": 7, "answered": 7, "seconds": 1.2},
+        {"source": "Finnhub", "checked_utc": "2026-12-18T23:00:00+00:00", "set_up": True, "asked": 2, "answered": 0,
+         "error": "HTTPError: 401 invalid key"},
+        {"source": "Alpaca", "checked_utc": "2026-12-18T23:00:00+00:00", "set_up": False}]}), encoding="utf-8")
+    rows = {r["label"]: r for r in sh.live_source_rows(str(tmp_path), datetime(2026, 12, 19, 8, 0, tzinfo=timezone.utc))}
+    assert rows["Live prices: Yahoo"]["status"] == "ok"
+    assert rows["Live prices: Finnhub"]["status"] == "problem" and "401" in rows["Live prices: Finnhub"]["notes"]
+    assert rows["Live prices: Alpaca"]["status"] == "check"
+    old = sh.live_source_rows(str(tmp_path), datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc))
+    assert {r["label"]: r["status"] for r in old}["Live prices: Yahoo"] == "stale"

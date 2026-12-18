@@ -12,7 +12,7 @@
 | Auth | JWT — python-jose + passlib/bcrypt |
 | App database | PostgreSQL 18 (users, portfolios, trade history from IBKR/eToro imports: ADR-018) |
 | Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API); also reads IBKR live positions (ADR-018) |
-| Indian stocks (NSE) | History from NSE's public archive of daily files; newest days from Yahoo each night; same catalog (ADR-020) |
+| Indian stocks (NSE) | History and the nightly update from NSE's public archive of daily files (Yahoo only as a stand-in for a day NSE has not published, and for SENSEX); same catalog, with NautilusTrader instrument definitions (ADR-020) |
 | Gold and dollar-rupee | Spot gold from IBKR (backup gold-api.com), USD/INR from the Fed (stand-ins from Yahoo, then ECB); daily, same catalog (ADR-022) |
 | Broker trade history | IBKR Flex Web Service (XML) and eToro account statements (.xlsx), imported to Postgres (ADR-018) |
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
@@ -43,7 +43,7 @@ Physical components:
 - `data/calendars/` (NYSE/NASDAQ trading days and holidays)
 - Indian stocks (ADR-020, `docs/data-sync/india.md`): `apps/trading/data_sync/nse_archive.py` (NSE daily files:
   download once, read old and new formats, symbol changes) and `apps/trading/data_sync/india.py` (`history` from
-  NSE's files, `daily` from Yahoo as an after-sync step, `status`); config section `india:`; NSE's files kept in
+  NSE's files, `daily` from NSE's file for each new day as an after-sync step, Yahoo stand-ins replaced later, `status`); config section `india:`; NSE's files kept in
   `data/nse_archive/`; progress in `data/nautilus_catalog/india_state.json`. Bars `RELIANCE.NSE`, `^NIFTY50.NSE`
   in INR, as traded; split and bonus adjustment at read time from Yahoo events (ADR-017)
 - Gold and dollar-rupee (ADR-022, `docs/data-sync/markets.md`): `apps/trading/data_sync/markets.py` (`history`,
