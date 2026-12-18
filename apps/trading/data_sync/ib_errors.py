@@ -18,6 +18,7 @@ class IbErrorKind(str, Enum):
     NO_PERMISSION = "no_permission"
     NO_SECURITY_DEFINITION = "no_security_definition"
     CONNECTIVITY = "connectivity"
+    INVALID_REQUEST = "invalid_request"
     INFO = "info"
     OTHER = "other"
 
@@ -46,6 +47,10 @@ def classify(code: int, message: str) -> IbErrorKind:
         return IbErrorKind.CONNECTIVITY
     if code == 200:
         return IbErrorKind.NO_SECURITY_DEFINITION
+    if code == 321:
+        # "Error validating request": the request itself is malformed (for example a
+        # duration over 365 days given in days). Sending it again fails the same way.
+        return IbErrorKind.INVALID_REQUEST
     if code == 162:
         if "pacing" in text:
             return IbErrorKind.PACING

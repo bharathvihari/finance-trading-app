@@ -33,8 +33,24 @@ class SyncError(RuntimeError):
     """Unrecoverable sync failure (connection lost, TWS unreachable)."""
 
 
+class RequestTimedOut(SyncError):
+    """IB never answered one request, even after retries. Other windows may still work."""
+
+
+class RequestRejected(SyncError):
+    """IB rejected the request as invalid (error 321). Retrying cannot help."""
+
+
 class InstrumentUnavailable(RuntimeError):
     """IB cannot serve this instrument (unknown contract or no permissions)."""
+
+
+# Longest span one gap-repair request may cover. IB rejects durations over 365 days
+# given in days; repair requests add 3 days of margin, so clusters stop at 362.
+MAX_REPAIR_SPAN_DAYS = 362
+# When a one-year history window gets no answer, it is asked again in this many pieces.
+QUARTER_PIECES = 4
+QUARTER_DAYS = 92
 
 
 @dataclass
@@ -248,6 +264,7 @@ class NautilusIbSync:
         end: pd.Timestamp,
         duration: str | None = None,
         start: pd.Timestamp | None = None,
+        max_retries: int | None = None,
     ) -> list[Bar]:
         """One guarded Nautilus request_bars call with pacing handling and retries.
 
@@ -257,6 +274,7 @@ class NautilusIbSync:
         assert self._client is not None and self._recorder is not None
         pacing = self.cfg.pacing
         bars_cfg = self.cfg.bars
+        retries = pacing.max_retries if max_retries is None else max_retries
         attempt = 0
         while True:
             attempt += 1
@@ -294,6 +312,10 @@ class NautilusIbSync:
                 raise InstrumentUnavailable(reason)
             if IbErrorKind.CONNECTIVITY in kinds:
                 raise SyncError("Connection to TWS lost: " + "; ".join(f"{e.code}: {e.message}" for e in errors))
+            if IbErrorKind.INVALID_REQUEST in kinds:
+                raise RequestRejected(
+                    "IB rejected the request: " + "; ".join(f"{e.code}: {e.message}" for e in errors)
+                )
             if IbErrorKind.PACING in kinds:
                 if attempt > pacing.max_retries:
                     raise SyncError("IB pacing violations persisted after retries")
@@ -305,7 +327,7 @@ class NautilusIbSync:
                 await asyncio.sleep(pacing.request_delay_seconds)
                 return []
             timed_out = elapsed >= bars_cfg.request_timeout_seconds - 1
-            if (timed_out or IbErrorKind.OTHER in kinds) and attempt <= pacing.max_retries:
+            if (timed_out or IbErrorKind.OTHER in kinds) and attempt <= retries:
                 wait = pacing.pacing_backoff_seconds[min(attempt - 1, len(pacing.pacing_backoff_seconds) - 1)]
                 self.log.log(
                     "request_retry",
@@ -317,6 +339,8 @@ class NautilusIbSync:
                 )
                 await asyncio.sleep(wait)
                 continue
+            if timed_out and not errors:
+                raise RequestTimedOut("Request failed after retries: timeout")
             if timed_out or IbErrorKind.OTHER in kinds:
                 raise SyncError(
                     "Request failed after retries: "
@@ -340,6 +364,7 @@ class NautilusIbSync:
             IbErrorKind.NO_PERMISSION,
             IbErrorKind.NO_SECURITY_DEFINITION,
             IbErrorKind.CONNECTIVITY,
+            IbErrorKind.INVALID_REQUEST,
         }
         task = asyncio.ensure_future(coro)
         while True:
@@ -531,7 +556,11 @@ class NautilusIbSync:
             if empty_streak >= cfg.empty_years_to_stop:
                 stop_reason = "empty_years"
                 break
-            bars = await self._request(item, end=cursor_end, duration="1 Y")
+            window_start = None
+            try:
+                bars = await self._request(item, end=cursor_end, duration="1 Y")
+            except RequestTimedOut:
+                bars, window_start = await self._request_in_pieces(item, cursor_end)
             self._summary.bars_fetched += len(bars)
             written = self._write(bars)
             self._summary.bars_written += written
@@ -544,7 +573,12 @@ class NautilusIbSync:
                 bars=len(bars),
                 written=written,
             )
-            if bars:
+            if window_start is not None:
+                # Asked in pieces: carry on from the start of the oldest piece, so a piece
+                # IB never answers is stepped over instead of asked again.
+                empty_streak = 0 if bars else empty_streak + 1
+                cursor_end = window_start
+            elif bars:
                 empty_streak = 0
                 oldest = min(bar.ts_event for bar in bars)
                 next_end = pd.Timestamp(oldest, tz="UTC").normalize()
@@ -585,10 +619,41 @@ class NautilusIbSync:
         expected = trading_calendar.sessions_between(item.exchange, min(stored), last)
         return sorted(day for day in expected if day not in stored)
 
+    async def _request_in_pieces(self, item: UniverseInstrument, end: pd.Timestamp) -> tuple[list[Bar], pd.Timestamp]:
+        """Ask for one history year as 3-month pieces, after IB did not answer the whole year.
+
+        Each piece is tried once (no retries). A piece IB still does not answer is logged
+        and skipped; the gap check and the Yahoo fallback later deal with its days.
+        Returns the bars received and the start of the oldest piece.
+        """
+        key = item.instrument_id.value
+        bars: list[Bar] = []
+        piece_end = end
+        for _ in range(QUARTER_PIECES):
+            try:
+                got = await self._request(item, end=piece_end, duration=f"{QUARTER_DAYS} D", max_retries=0)
+            except RequestTimedOut:
+                got = []
+                self.log.log(
+                    "window_skipped",
+                    instrument_id=key,
+                    window_end=piece_end.date().isoformat(),
+                    days=QUARTER_DAYS,
+                    reason="IB did not answer",
+                )
+            bars.extend(got)
+            piece_end = piece_end - pd.Timedelta(days=QUARTER_DAYS)
+        self.log.log("year_split", instrument_id=key, window_end=end.date().isoformat(), bars=len(bars))
+        return bars, piece_end
+
     def _clusters(self, days: list) -> list[list]:
         clusters: list[list] = []
         for day in days:
-            if clusters and (day - clusters[-1][-1]).days <= self.cfg.gaps.cluster_days:
+            if (
+                clusters
+                and (day - clusters[-1][-1]).days <= self.cfg.gaps.cluster_days
+                and (day - clusters[-1][0]).days <= MAX_REPAIR_SPAN_DAYS - 3
+            ):
                 clusters[-1].append(day)
             else:
                 clusters.append([day])
@@ -612,7 +677,19 @@ class NautilusIbSync:
             # the missing day in New York, after its session closed, so it is included.
             end = pd.Timestamp(cluster[-1], tz="UTC") + pd.Timedelta(days=1)
             span = (cluster[-1] - cluster[0]).days + 3
-            bars = await self._request(item, end=end, duration=f"{span} D")
+            try:
+                bars = await self._request(item, end=end, duration=f"{span} D")
+            except (RequestTimedOut, RequestRejected) as exc:
+                # One bad repair window must not fail the whole stock: its days stay
+                # missing and go to the Yahoo fallback below.
+                self.log.log(
+                    "gap_request_failed",
+                    instrument_id=key,
+                    first=cluster[0].isoformat(),
+                    last=cluster[-1].isoformat(),
+                    error=str(exc),
+                )
+                continue
             self._summary.bars_fetched += len(bars)
             self._summary.bars_written += self._write(bars)
 

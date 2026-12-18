@@ -115,10 +115,17 @@ universe:
       symbols: [SNDK, LITE, TER, EBAY, CRWV, ESLT, NBIS, FISV, UAL, KMB, 'ON', EXPE, GFS, FLEX, ALAB, NTRA, RVMD, STLD, CASY, CRDO, FTAI, BIIB, UTHR, VRSN, ULTA, ASTS, ARGX, TSCO, WWD, ZM, JBHT, EXE, RGLD, CHRW, MDB, RPRX, ROIV, RIVN, DLTR, MTSI, NTAP, ILMN, FSLR, FWONK, SMMT, INCY, EVRG, AFRM, LULU, LNT, FFIV, SSNC, CDW, SMCI, TLN, GRAB, PTC, NXT, TRMB, IREN, NDSN, JD, ASND, BBIO, LOGI, MEDP, CHKP, PODD, LECO, AKAM, BIDU, COO, TCOM, NBIX, RYAAY, FOX, KTOS, FOXA, PSKY, IONS, DPZ, OKTA, GEN, MDGL, GH, SNY, BNTX, ZBRA, WYNN, DKNG, NTNX, TTD, TEM, NWSA, AVAV, ICLR, DOCU, Z, HTHT, LLYVK, NWS, LLYVA, ZG, FWONA, AGPXX]
     NYSE:
       priority_symbols: [BRK.B, JPM, KHC, AZN]   # KHC moved from NASDAQ (IB lists it on NYSE); AZN from the work-machine list, NYSE at IB
-      symbols: [V, KO]
+      symbols: [V, KO,
+                # Large NYSE companies (added 2026-12-18). Not priority: synced after the priority list.
+                UNH, XOM, LLY, MA, HD, PG, JNJ, ORCL, BAC, ABBV, CVX, MRK, CRM, WFC, MCD, ABT,
+                IBM, GE, DIS, CAT, GS, MS, NOW, ACN, TMO, VZ, T, NEE, PM, RTX, AXP, SPGI,
+                UBER, BX, C, BLK, SCHW, LOW, UNP, DE, BA, NKE, PFE, DHR, COP, LMT, SYK, ETN,
+                TJX, BSX, ANET, MO, DUK, SO, UPS, PGR]
     ARCA:
       # Main US ETF (S&P 500). QQQ (Nasdaq-100) is in the NASDAQ group because Nasdaq lists it.
       priority_symbols: [SPY]
+      # SPDR sector ETFs, Russell 2000 (IWM) and Dow (DIA), added 2026-12-18.
+      symbols: [XLK, XLF, XLE, XLV, XLY, XLP, XLI, XLB, XLU, XLRE, XLC, IWM, DIA]
   # Daily bars only. Adding a symbol here: the next sync run downloads its full history.
   # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
   # AGPXX is a money market fund. They stay listed and are reported as unresolved.

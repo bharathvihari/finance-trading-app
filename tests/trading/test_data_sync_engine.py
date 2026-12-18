@@ -447,3 +447,69 @@ def test_ib_error_stops_waiting_without_full_timeout(harness) -> None:
 
     result, elapsed = asyncio.run(run())
     assert result == [] and elapsed < 5
+
+
+# --- fixes from 2026-12-18: FISV (repair span, error 321) and ORLY (unanswered year) ---
+
+
+def test_gap_repair_requests_never_exceed_365_days(harness) -> None:
+    sync, *_ = harness
+    # A missing day every 5 days for two years chains into one cluster without the cap.
+    days = [d.date() for d in pd.date_range("2020-01-01", "2021-12-31", freq="5D")]
+    clusters = sync._clusters(days)
+    assert len(clusters) > 1
+    for cluster in clusters:
+        span = (cluster[-1] - cluster[0]).days + 3  # what repair_gaps asks IB for
+        assert span <= 365
+    assert [d for c in clusters for d in c] == days  # nothing dropped or reordered
+
+
+def test_invalid_request_error_is_not_retried(harness, monkeypatch) -> None:
+    sync, store, universe, bar_type, fake = harness
+    _finished_history(sync, store, bar_type)  # a single top-up request
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    calls = {"n": 0}
+
+    async def rejected(**kwargs):
+        calls["n"] += 1
+        sync._recorder.pending.append([IbError(1, 321, "Error validating request.-'bH' : cause - Historical data requests for durations longer than 365 days must be made in years.")])
+        return []
+
+    fake.request_bars = rejected
+    summary = asyncio.run(sync.backfill(universe))
+    assert calls["n"] == 1  # max_retries is 2, but a rejected request is not sent again
+    assert summary.instruments_failed == 1
+    assert "321" in sync.state.instrument("AAPL.NASDAQ").last_error
+
+
+def test_unanswered_year_is_asked_in_pieces_and_walk_continues(harness, monkeypatch) -> None:
+    from data_sync.sync import RequestTimedOut
+
+    sync, store, universe, bar_type, fake = harness
+    monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: pd.Timestamp("2024-06-15", tz="UTC")))
+    dead = pd.Timestamp("2022-06-15", tz="UTC")  # IB never answers a window containing this day
+    original = sync._request
+    asked = []
+
+    async def request(item, end, duration=None, start=None, max_retries=None):
+        qty, unit = duration.split()
+        begin = end - (pd.Timedelta(days=365 * int(qty)) if unit == "Y" else pd.Timedelta(days=int(qty)))
+        asked.append(duration)
+        if begin <= dead < end:
+            raise RequestTimedOut("Request failed after retries: timeout")
+        return await original(item, end=end, duration=duration, start=start, max_retries=max_retries)
+
+    monkeypatch.setattr(sync, "_request", request)
+    summary = asyncio.run(sync.backfill(universe))
+
+    assert summary.instruments_ok == 1 and summary.instruments_failed == 0
+    st = sync.state.instrument("AAPL.NASDAQ")
+    assert st.history_complete is True
+    assert "92 D" in asked  # the unanswered year was split into 3-month pieces
+    frame = store.bars_to_frame(store.read_bars(bar_type))
+    stored = set(frame["timestamp"].dt.normalize())
+    # History older than the dead piece was still reached, back to the first day IB has.
+    assert frame["timestamp"].min().date().isoformat() == "2021-03-01"
+    assert dead not in stored  # the unanswered stretch stays blank (Yahoo had nothing here)
+    missing = [d for d in fake.available if d not in stored]
+    assert 0 < len(missing) <= 70  # only about one 3-month piece is lost
