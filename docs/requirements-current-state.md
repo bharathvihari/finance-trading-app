@@ -22,6 +22,10 @@ Build a personal-first finance trading platform that can scale to multi-user usa
   (`after_sync.fetch_events`) and weekly by the ARQ worker.
 - Stock list grouped by listing exchange = IBKR market-data package: NASDAQ (Network C), NYSE (Network A); ETFs would
   go in an `ARCA` group (Network B).
+- Indian stocks and indices (ADR-020, `docs/data-sync/india.md`): Nifty 50 + Nifty Next 50 and five indices, history
+  from NSE's public archive of daily files (1994 on), newest days from Yahoo each night; no login, no person in
+  the loop. Prices in INR as traded, adjusted for splits and bonus issues at read time. Not yet: USD conversion,
+  live prices during the Indian session.
 - Later: other bar sizes (1-hour, 4-hour) by adding bar specs to the sync; the API already maps `1h`/`4h`
   to `1-HOUR-LAST`/`4-HOUR-LAST`. IB limits how far back intraday history goes.
 
@@ -40,6 +44,27 @@ Build a personal-first finance trading platform that can scale to multi-user usa
   - widgets: portfolio value over time vs money put in, each stock's buys/sells on its chart (quantity and amount per
     date), and a list of all trades;
   - pending: cash dividends and deposits in the profit figures; eToro parser to be checked on the owner's first file.
+- Returns: XIRR and annual return (owner's decision 2026-12-18, replaces the earlier rupee-transfer notes;
+  ledger and account return built, ADR-023, docs/ledger.md; tables created on the home laptop). The owner lives
+  in the UAE.
+  - Money ledger (double entry): people kept apart (the owner; his father and wife with Indian accounts);
+    banks (ADCB in AED; Indian banks in INR), brokers (IBKR, eToro, Sarwa in USD; Zerodha in INR; mutual
+    funds), each broker's cash, money on its way and holdings; dividends, tax withheld, fees, transfer costs.
+    Every account starts with an opening balance on a chosen date. Money from outside lands in a bank first.
+  - Pending: statement importers for the money side (IBKR cash section, eToro, Sarwa, Zerodha, the
+    CAMS/KFintech mutual fund statement) once the owner shares sample files; a widget for stock/tag returns;
+    fixed deposits as their own investment account.
+  - Account return ("my real return"): cash flows are the money the owner put in and took out of each
+    broker account, on the dates of those deposits and withdrawals, not the trade dates. For every deposit
+    the owner enters the total cost (everything it cost, charges included) and its date; the end value is
+    the account's value today (holdings at market price plus cash). XIRR and annual return per account
+    (IBKR, eToro, ...) and for all accounts together.
+  - Stock return ("how did this pick do"): cash flows are the executed trades from the broker records: each
+    buy (money out) and sell (money in) on its execution date, dividends received, and the value of the
+    shares still held today. XIRR and annual return for one stock or any chosen group of stocks, or for the
+    trades carrying chosen tags (any or all of them); a tag goes on a stock (all its trades) or on one trade.
+  - The execution date and price always come from the broker's trade records (IBKR Flex, eToro statement);
+    a fund order placed on a non-trading day already shows the next trading day's date and price there.
 
 ## 4. Trading Requirements (Partially Implemented / Pending Execution Layer)
 - Historical data from IBKR flows through NautilusTrader (IB Gateway, socket API) into the Nautilus catalog,

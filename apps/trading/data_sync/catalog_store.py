@@ -121,6 +121,33 @@ class CatalogStore:
 
         return written
 
+    def replace_bars(self, bars: list[Bar]) -> int:
+        """Write these bars, replacing any stored bar of the same day (unlike write_bars, which keeps the old one).
+
+        Used for stand-in days (a backup source's close) once the main source has the real bar.
+        Returns the number of bars written.
+        """
+        if not bars:
+            return 0
+        bar_type = bars[0].bar_type
+        incoming = {bar.ts_init: bar for bar in bars}
+        existing = self.intervals(bar_type)
+        replaced: set[int] = set()
+        for start, end in existing:
+            inside = {ts: bar for ts, bar in incoming.items() if start <= ts <= end}
+            if not inside:
+                continue
+            current = self.read_bars(bar_type, pd.Timestamp(start, tz="UTC"), pd.Timestamp(end, tz="UTC"))
+            stored_ts = {bar.ts_init for bar in current}
+            if not stored_ts & set(inside):
+                continue   # only holes in this file: write_bars below fills them
+            merged = {bar.ts_init: bar for bar in current}
+            merged.update(inside)
+            self.catalog.write_data([merged[key] for key in sorted(merged)], start=start, end=end)
+            replaced.update(inside)
+        rest = [bar for ts, bar in incoming.items() if ts not in replaced]
+        return len(replaced) + (self.write_bars(rest) if rest else 0)
+
     def stored_days(self, bar_type: BarType) -> set:
         """Session dates (UTC date of ts_event) of every stored bar."""
         return {pd.Timestamp(bar.ts_event, tz="UTC").date() for bar in self.read_bars(bar_type)}

@@ -12,9 +12,12 @@
 | Auth | JWT — python-jose + passlib/bcrypt |
 | App database | PostgreSQL 18 (users, portfolios, trade history from IBKR/eToro imports: ADR-018) |
 | Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API); also reads IBKR live positions (ADR-018) |
+| Indian stocks (NSE) | History and the nightly update from NSE's public archive of daily files (Yahoo only as a stand-in for a day NSE has not published, and for SENSEX); same catalog, with NautilusTrader instrument definitions (ADR-020) |
+| Gold and dollar-rupee | Spot gold from IBKR (backup gold-api.com), USD/INR from the Fed (stand-ins from Yahoo, then ECB); daily, same catalog (ADR-022) |
 | Broker trade history | IBKR Flex Web Service (XML) and eToro account statements (.xlsx), imported to Postgres (ADR-018) |
+| Money ledger and real return | Double-entry ledger in Postgres following Beancount's rules (people kept apart; banks, broker cash, holdings, transfers with their real cost, dividends, tax, fees); XIRR with pyxirr (ADR-023) |
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
-| Latest traded price (widgets) | IBKR market data snapshots via IB Gateway, Yahoo as backup; 15-min cache; widgets go ahead of the sync (ADR-019) |
+| Latest traded price (widgets) | IBKR snapshots via IB Gateway, then free backups Alpaca (IEX), Finnhub, Yahoo, and last a Google Sheet (GOOGLEFINANCE); Indian stocks Yahoo then Google Sheet; 15-min cache; widgets go ahead of the sync (ADR-019, ADR-021) |
 | Live updates / cache | Redis 7 |
 | Async job queue | ARQ (Redis-backed, async Python) |
 | Local orchestration | Docker Compose (home laptop only) |
@@ -39,6 +42,15 @@ Physical components:
 - `config/nautilus_sync.yaml` (connection, pacing, instrument list)
 - `data/nautilus_catalog/` (bars, instruments, `sync_state.json`, `supplemental_bars.csv`)
 - `data/calendars/` (NYSE/NASDAQ trading days and holidays)
+- Indian stocks (ADR-020, `docs/data-sync/india.md`): `apps/trading/data_sync/nse_archive.py` (NSE daily files:
+  download once, read old and new formats, symbol changes) and `apps/trading/data_sync/india.py` (`history` from
+  NSE's files, `daily` from NSE's file for each new day as an after-sync step, Yahoo stand-ins replaced later, `status`); config section `india:`; NSE's files kept in
+  `data/nse_archive/`; progress in `data/nautilus_catalog/india_state.json`. Bars `RELIANCE.NSE`, `^NIFTY50.NSE`
+  in INR, as traded; split and bonus adjustment at read time from Yahoo events (ADR-017)
+- Gold and dollar-rupee (ADR-022, `docs/data-sync/markets.md`): `apps/trading/data_sync/markets.py` (`history`,
+  `daily` as an after-sync step, `status`); config section `markets:`; bars `XAUUSD.SPOT` (USD per ounce) and
+  `USDINR.FX` (rupees per dollar); stand-in days from backup sources replaced by the main source; progress in
+  `data/nautilus_catalog/markets_state.json`
 - `scripts/register-nautilus-sync-task.ps1` (Windows logon task for the nightly scheduler)
 - `data/postgres/init/` (app tables; `market_data` schema holds corporate events and rolling metrics, not bars)
 - `infra/docker-compose.yml` (`postgres`, `redis`, `minio`; the catalog is mounted read-only into `api` and `workers`)
@@ -86,7 +98,12 @@ Physical components:
   calculations and HTML pages
 - `apps/api/app/lib/trade_ledger.py` — holdings, average cost, realized profit and day-by-day value from the trade
   history (ADR-018); `trade_store.py` reads/writes the `trades` and `broker_positions` tables
-- `apps/api/app/lib/live_prices.py` — latest traded price for widgets: IBKR snapshot first, Yahoo backup,
+- `apps/api/app/lib/ledger.py` — double-entry money ledger (ADR-023): accounts, entries that must balance, transfers
+  with their cost against the market rate, trades booked as entries when read, balances and statement checks;
+  `ledger_store.py` reads/writes the ledger tables and tags (`data/postgres/init/008_ledger.sql`); `fx.py` converts
+  USD/AED (peg)/INR (`USDINR.FX`); `returns.py` works out XIRR for a person or broker (money from the banks) and
+  for any set of trades (stocks, tags); `apps/workers/jobs/ledger.py` is the command line (docs/ledger.md)
+- `apps/api/app/lib/live_prices.py` — latest traded price for widgets: IBKR snapshot first, then Alpaca, Finnhub, Yahoo, Google Sheet (ADR-021),
   15-minute cache, writes the `.widget_priority` marker the sync waits on (`apps/trading/data_sync/priority.py`, ADR-019)
 - `apps/api/app/api/routes/workspace.py` — FINOS Workspace data backend (widgets.json + widget endpoints, ADR-016);
   `apps/api/app/workspace_backend.py` runs it alone; chart library in `apps/api/app/static/vendor/lightweight-charts/`

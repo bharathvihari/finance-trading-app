@@ -93,10 +93,10 @@ def test_after_sync_fetches_events_from_repo_root() -> None:
     from data_sync.scheduler import after_sync_commands, after_sync_env
 
     steps = after_sync_commands(SyncConfig())
-    assert [name for name, _ in steps] == ["fetch_events"]
+    assert [name for name, _ in steps] == ["fetch_events", "check_live_sources"]
     assert steps[0][1][-2:] == ["-m", "jobs.fetch_events"]
     assert after_sync_env()["PYTHONPATH"].split(os.pathsep)[0].replace("\\", "/").endswith("apps/workers")
-    assert after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(fetch_events=False))) == []
+    assert [n for n, _ in after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(fetch_events=False)))] == ["check_live_sources"]
 
 
 def test_after_sync_ibkr_import_only_when_turned_on() -> None:
@@ -104,7 +104,7 @@ def test_after_sync_ibkr_import_only_when_turned_on() -> None:
     from data_sync.scheduler import after_sync_commands
 
     steps = after_sync_commands(SyncConfig(after_sync=AfterSyncConfig(import_ibkr=True)))
-    assert [name for name, _ in steps] == ["fetch_events", "import_ibkr"]
+    assert [name for name, _ in steps] == ["fetch_events", "import_ibkr", "check_live_sources"]
     assert steps[1][1][-3:] == ["-m", "jobs.import_trades", "ibkr"]
 
 

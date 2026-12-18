@@ -113,3 +113,34 @@ Entry format: see section 7 of `CLAUDE.md`.
   and local to this laptop.
 - **Resolution/Evolution:** `COMPOSE_PATH_SEPARATOR=:`, `python -X utf8`, Postgres volume at `/var/lib/postgresql`,
   `POSTGRES_HOST_PORT` (5433 here), duplicate events dropped before the upsert. The setup guide now covers all four.
+
+### [2026-12-18] Indian stock prices without a broker login or a hidden robot
+- **Context:** The owner wanted dashboards for Indian stocks next to the US ones, with history from NSE and the newest
+  days from another source such as Yahoo, and asked whether a person would be needed every day.
+- **Challenge:** IBKR mostly sells Indian data to IBKR India clients; Indian broker data services need a daily login;
+  a browser robot that hides itself from NSE was asked for, but breaks NSE's terms and gets blocked.
+- **Critical Analysis:** NSE's own public archive of daily files turned out to answer ordinary, honest downloads
+  (no login, no check), back to 1994. Two formats (the stock file changed on 2024-07-08) and renamed symbols (ZOMATO ->
+  ETERNAL) had to be handled; NSE publishes the rename list. Yahoo covers the nightly update without a login and lists
+  bonus issues as splits, so the existing read-time adjustment (ADR-017) works for raw NSE prices. A real test
+  showed the catalog's queries break on "&" (M&M), found only by writing actual bars.
+- **Resolution/Evolution:** `data_sync.nse_archive` + `data_sync.india` (history from NSE, daily from Yahoo as an
+  after-sync step), stored in the same catalog in INR, "&" stored as "_". Widgets list them (NSE group), data health
+  uses the Indian trading day. ADR-020.
+### [2026-12-18] Spot gold and the dollar-rupee rate without futures or paid feeds
+- **Context:** The user wants to value rupee investments in dollars on the day they were made, and to compare with gold, using daily history, a nightly update and live values.
+- **Challenge:** Most free gold prices are futures (Yahoo GC=F) or funds; the official London price is licensed; Google Finance has no spot gold; the Fed's rupee rate is about a week late; IBKR has spot gold but no rupee pair, and the Nautilus adapter cannot name a commodity contract without an exchange.
+- **Critical Analysis:** Considered Yahoo futures (rejected by the user: not proportional to physical gold), GOLDBEES (includes Indian duty), Swissquote's public feed (undocumented), FBIL/RBI reference rate (unclear terms). Tested live: Google gives CURRENCY:USDINR but not XAUUSD; gold-api.com and Swissquote agree within $1.
+- **Resolution/Evolution:** IBKR spot gold read with the plain IBKR API client, gold-api.com as a stand-in backup; Fed rate for history with Yahoo/ECB stand-ins replaced when the Fed publishes; stand-ins tracked in markets_state.json and compared on replacement (ADR-022). New `CatalogStore.replace_bars` to swap a stand-in day.
+
+### [2026-12-18] Indian nightly prices from NSE, and catching broken price sources early
+- **Context:** The owner decided NSE's published end-of-day files are meant for download, so the nightly Indian update should use them (official closes) like the IBKR sync, with Yahoo only for live prices; and wanted the backup live sources tested regularly.
+- **Challenge:** NSE publishes each day's file in the evening, so a night can come before the file; a refusal must not leave the day empty; backup sources (Alpaca, Finnhub, Google, gold-api) are only used when others fail, so a broken one would go unnoticed; Indian, gold and rupee bars had no NautilusTrader instrument definitions, so backtests could not load them.
+- **Critical Analysis:** Reused the gold design: a backup value is a marked stand-in, replaced by the main source later and compared. For sources, a nightly independent check (not the chain) proves each one works. Definitions use Nautilus types (Equity, IndexInstrument, CurrencyPair with XAU).
+- **Resolution/Evolution:** `india daily` from NSE files with Yahoo stand-ins; nightly `check_live_sources` with data health rows; `instrument_defs.py` writes definitions next to the bars.
+
+### [2026-12-18] The money side as a double-entry ledger, and the real return
+- **Context:** The owner (in the UAE) wanted his real yearly return: money sent from his AED bank (ADCB) to three USD brokers, taken out again at times (also into fixed deposits), against what is left. His father's and wife's Indian accounts and mutual funds are to be followed too, each person apart.
+- **Challenge:** The trade history knows shares, not money: no deposits, no bank side of a transfer, no broker cash, dividends, tax or fees. A transfer's true cost (bank charges and rate) is only visible as AED out against USD in. Several currencies, several people.
+- **Critical Analysis:** Looked at ready-made trackers (none keeps several people apart with our own prices) and Python accounting libraries (python-accounting is for business books; finac is small; Beancount has the right rules but lives in text files). Chose our own tables following Beancount's rules. The owner first suggested opening balances for every account; the standard money-weighted return gives the same: an account's value on the start date counts as put in on that date, so an opening balance (0 when the history starts there) is exactly that. Trades are booked as entries when read, so they are never stored twice.
+- **Resolution/Evolution:** `008_ledger.sql`, `ledger.py`, `fx.py`, `returns.py` (pyxirr), `ledger_store.py`, the `jobs.ledger` command line, and three "Money" widgets; the database part is left for the home laptop (no Postgres on the work laptop).

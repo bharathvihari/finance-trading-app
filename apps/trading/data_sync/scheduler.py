@@ -13,7 +13,8 @@ TWS restart or an adapter hiccup never poisons the scheduler itself.
 
 After every sync the ``after_sync`` steps of the config run, also in their own
 subprocess: ``fetch_events`` loads split, dividend and earnings dates for every
-stock into Postgres, so a stock added to the list today has them tonight.
+stock into Postgres, so a stock added to the list today has them tonight; ``india_daily`` adds the
+newest days of the Indian stocks from Yahoo (ADR-020), when ``india.enabled`` is on.
 """
 from __future__ import annotations
 
@@ -68,17 +69,27 @@ def after_sync_commands(cfg: SyncConfig) -> list[tuple[str, list[str]]]:
         steps.append(("fetch_events", [sys.executable, "-m", "jobs.fetch_events"]))
     if cfg.after_sync.import_ibkr:
         steps.append(("import_ibkr", [sys.executable, "-m", "jobs.import_trades", "ibkr"]))
+    if cfg.after_sync.nse_holidays and cfg.india.enabled:   # before india_daily; usually does nothing
+        steps.append(("nse_holidays", [sys.executable, "-m", "data_sync.nse_holidays", "update"]))
+    if cfg.after_sync.india_daily and cfg.india.enabled:
+        steps.append(("india_daily", [sys.executable, "-m", "data_sync.india", "--quiet", "daily"]))
+    if cfg.after_sync.markets_daily and cfg.markets.enabled:
+        steps.append(("markets_daily", [sys.executable, "-m", "data_sync.markets", "--quiet", "daily"]))
+    if cfg.after_sync.check_live_sources:   # last: the sync has let go of IB Gateway by then
+        save = resolve_path(repo_root(), cfg.catalog.path) / "live_sources_check.json"
+        steps.append(("check_live_sources", [sys.executable, str(repo_root() / "scripts" / "check_live_prices.py"),
+                                             "--quiet", "--save", str(save)]))
     return steps
 
 
 def after_sync_env() -> dict[str, str]:
-    """Environment for after-sync steps: the worker jobs package (apps/workers) importable.
+    """Environment for after-sync steps: the worker jobs (apps/workers) and the sync (apps/trading) importable.
 
     The steps run from the repo root so they read the repo's .env (Postgres settings), as the API does.
     """
     env = os.environ.copy()
-    workers = str(repo_root() / "apps" / "workers")
-    env["PYTHONPATH"] = workers + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    paths = [str(repo_root() / "apps" / "workers"), str(repo_root() / "apps" / "trading")]
+    env["PYTHONPATH"] = os.pathsep.join(paths + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     return env
 
 

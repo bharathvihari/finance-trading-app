@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     ibkr_flex_query_id: str = ""
     # Trading App user the nightly IBKR import files trades under (same email as the FINOS sign-in).
     portfolio_owner_email: str = ""
+    # Free live-price sources between IBKR and Yahoo (ADR-021). Each is used only when its keys are set.
+    alpaca_api_key_id: str = ""          # Alpaca free plan (US stocks, IEX feed)
+    alpaca_api_secret_key: str = ""
+    finnhub_api_key: str = ""            # Finnhub free plan (US stocks)
+    live_prices_sheet_id: str = ""       # Google Sheet for GOOGLEFINANCE prices (US and Indian)
+    google_sheets_key_file: str = ""     # service account key file; the sheet is shared with it as Editor
 
     @field_validator("nautilus_catalog_path", "nautilus_sync_config")
     @classmethod
