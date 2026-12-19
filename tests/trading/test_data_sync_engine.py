@@ -598,3 +598,31 @@ def test_connectivity_restored_messages_are_not_failures() -> None:
     assert classify(1102, "Connectivity between IBKR and Trader Workstation has been restored - data maintained.") is IbErrorKind.INFO
     assert classify(1101, "Connectivity between IBKR and Trader Workstation has been restored - data lost.") is IbErrorKind.INFO
     assert classify(1100, "Connectivity between IBKR and Trader Workstation has been lost.") is IbErrorKind.CONNECTIVITY
+
+
+def test_reconnect_does_not_set_up_nautilus_logging_twice(monkeypatch) -> None:
+    """2026-12-18 23:45: a reconnect built a second client, Nautilus' logging was set up again
+    and the Rust core aborted the process. Later clients must reuse the first logging guard."""
+    import nautilus_trader.adapters.interactive_brokers.historical.client as hc
+
+    from data_sync import sync as sync_mod
+
+    calls = {"init": 0}
+
+    def fake_init_logging(*args, **kwargs):
+        calls["init"] += 1
+        if calls["init"] > 1:
+            raise RuntimeError("attempted to set a logger after the logging system was already initialized")
+        return "guard"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self._log_guard = hc.init_logging(level_stdout=None)
+
+    monkeypatch.setattr(hc, "init_logging", fake_init_logging)
+    monkeypatch.setattr(sync_mod, "_NAUTILUS_LOG_GUARD", None)
+    first = sync_mod._new_historic_client(FakeClient, host="h")
+    second = sync_mod._new_historic_client(FakeClient, host="h")
+    assert calls["init"] == 1
+    assert first._log_guard == second._log_guard == "guard"
+    assert hc.init_logging is fake_init_logging  # restored after the second client

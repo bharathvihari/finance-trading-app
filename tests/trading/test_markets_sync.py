@@ -224,3 +224,65 @@ def test_instrument_definitions_are_stored_for_backtests(tmp_path) -> None:
     assert set(found) == {"M_M.NSE", "^NIFTY50.NSE", "XAUUSD.SPOT", "USDINR.FX"}
     assert str(found["M_M.NSE"].quote_currency) == "INR" and found["USDINR.FX"].price_precision == 4
     assert str(found["XAUUSD.SPOT"].base_currency) == "XAU"
+
+
+# ------------------------------------------------------------------ gold before IBKR from Stooq (ADR-024)
+
+def stooq_csv(prices: dict) -> str:
+    lines = ["Date,Open,High,Low,Close"]
+    lines += [f"{d.isoformat()},{o},{h},{l},{c}" for d, (o, h, l, c) in sorted(prices.items())]
+    return "\n".join(lines) + "\n"
+
+
+def test_stooq_import_fills_only_days_before_ibkr(env) -> None:
+    from data_sync.markets import import_gold_stooq
+    store, state = env
+    ib = gold_prices(date(2010, 6, 9), date(2010, 7, 30))
+    store.write_bars([make_bar(GOLD, d, *p) for d, p in ib.items()])
+    # Stooq: 1969 (before the start), 1970-2010, and days that overlap IBKR with a different price.
+    stooq = {d: (1.0, 2.0, 0.5, 1.5) for d in days(date(1969, 12, 1), 40)}
+    stooq.update({d: (100.0, 101.0, 99.0, 100.5) for d in days(date(2010, 5, 3), 40)})
+    stooq[date(2010, 6, 1)] = (0, 0, 0, 0)    # bad row: dropped
+    result = import_gold_stooq(MarketsConfig(enabled=True), store, state, stooq_csv(stooq), log, "x.csv")
+    closes = stored_closes(store, GOLD)
+    assert result["ibkr_from"] == "2010-06-09"
+    assert min(closes) == date(1970, 1, 1)
+    assert date(1969, 12, 31) not in closes and date(2010, 6, 1) not in closes
+    assert closes[date(2010, 6, 8)] == 100.5                     # Stooq fills up to the day before IBKR
+    assert all(closes[d] == ib[d][3] for d in ib)               # IBKR days untouched
+    st = state.instrument(GOLD.instrument_id)["stooq"]
+    assert st["first_day"] == "1970-01-01" and st["last_day"] == "2010-06-08" and st["ibkr_from"] == "2010-06-09"
+    assert st["overlap_with_ibkr"]["days"] > 0
+    # Running it again writes nothing and still knows where IBKR starts.
+    again = import_gold_stooq(MarketsConfig(enabled=True), store, state, stooq_csv(stooq), log, "x.csv")
+    assert again["written"] == 0 and again["ibkr_from"] == "2010-06-09"
+
+
+def test_stooq_import_needs_ibkr_first_and_a_real_file(env) -> None:
+    from data_sync.markets import import_gold_stooq
+    store, state = env
+    with pytest.raises(ValueError, match="no IBKR gold"):
+        import_gold_stooq(MarketsConfig(enabled=True), store, state, "Date,Open,High,Low,Close\n", log)
+    store.write_bars([make_bar(GOLD, date(2010, 6, 9), 1, 1, 1, 1)])
+    with pytest.raises(ValueError, match="not a Stooq price file"):
+        import_gold_stooq(MarketsConfig(enabled=True), store, state, "Access denied\n", log)
+
+
+def test_bars_fit_the_instrument_definitions_for_backtests(env) -> None:
+    """A NautilusTrader backtest refuses bars whose volume precision differs from the instrument's size precision."""
+    from nautilus_trader.model.data import Bar
+    from nautilus_trader.model.objects import Price, Quantity
+    from data_sync.instrument_defs import gold_definition, usdinr_definition
+    from data_sync.markets import DAY_NS, fix_volume_precision
+    store, _ = env
+    for series, definition in ((GOLD, gold_definition()), (USDINR, usdinr_definition())):
+        assert make_bar(series, date(2020, 1, 2), 1, 1, 1, 1).volume.precision == definition.size_precision
+    # An old gold bar with volume precision 0 is rewritten; prices stay the same.
+    ts = int(datetime(2020, 1, 2, tzinfo=timezone.utc).timestamp() * 1e9)
+    old = Bar(GOLD.bar_type, Price(1500.5, 2), Price(1501, 2), Price(1499, 2), Price(1500.25, 2), Quantity(0, 0), ts,
+              ts + DAY_NS - 1)
+    store.write_bars([old])
+    assert fix_volume_precision(store, GOLD) == 1
+    (bar,) = store.read_bars(GOLD.bar_type)
+    assert bar.volume.precision == 2 and bar.close.as_double() == 1500.25
+    assert fix_volume_precision(store, GOLD) == 0

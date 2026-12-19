@@ -9,6 +9,16 @@ Two daily series in the price catalog:
 
 Spot only: no futures (Yahoo GC=F) and no gold funds.
 
+Gold sources by date (ADR-024): **1970 to 2010-06-08 Stooq** daily XAUUSD, **2010-06-09 onward IBKR**.
+Before 1992 Stooq runs about 1% above the official London fix.
+
+Loading the Stooq part (once; re-running adds nothing):
+1. In a browser, open https://stooq.com/q/d/?s=xauusd and click "Download data in csv file". Stooq blocks
+   scripts, so this step is by hand.
+2. Save it as `data/manual/stooq_xauusd_d.csv` (git-ignored).
+3. With IBKR gold already stored: `cd apps/trading` then `python -m data_sync.markets import-stooq`
+   (`--file PATH` for another location). Only days before IBKR's first bar are added.
+
 ## First run (home laptop)
 
 IB Gateway must be running and logged in for gold. From the repo root:

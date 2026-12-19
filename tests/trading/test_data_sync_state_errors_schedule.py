@@ -132,3 +132,17 @@ def test_state_save_retries_while_file_is_locked(tmp_path, monkeypatch) -> None:
     assert calls["n"] == 3
     assert store.load().instrument("AAPL.NASDAQ").history_complete is True
     assert not list(tmp_path.glob(".sync_state-*.tmp"))  # temp file cleaned up
+
+
+def test_no_instrument_uses_a_windows_reserved_name() -> None:
+    """The catalog makes one folder per instrument; Windows refuses CON, PRN, AUX, NUL, COM1-9, LPT1-9
+    (2026-12-19: CON.NYSE stopped the whole backfill)."""
+    import re
+
+    from data_sync.config import default_config_path, load_sync_config
+    from data_sync.universe import build_universe
+
+    reserved = re.compile(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.I)
+    universe = build_universe(load_sync_config(default_config_path()).universe)
+    bad = [i.instrument_id.value for i in universe if reserved.fullmatch(i.instrument_id.symbol.value.split("-")[0])]
+    assert bad == []

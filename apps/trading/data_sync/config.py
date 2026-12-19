@@ -200,6 +200,10 @@ class GoldConfig(BaseModel):
     # Backup when IBKR does not answer at night: a free spot price (no key), stored as a close-only
     # stand-in for the day that just ended and replaced once IBKR has that day.
     backup_url: str = "https://api.gold-api.com/price/XAU"
+    # Gold before IBKR's first day (ADR-024): Stooq's daily XAUUSD, downloaded by hand in a browser
+    # (Stooq blocks scripts) into this git-ignored file, loaded with `python -m data_sync.markets import-stooq`.
+    stooq_file: str = "data/manual/stooq_xauusd_d.csv"
+    stooq_start: date = date(1970, 1, 1)   # Stooq is quarterly before 1970
 
 
 class UsdInrConfig(BaseModel):

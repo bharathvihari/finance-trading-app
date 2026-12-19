@@ -121,7 +121,34 @@ universe:
                 # added 2026-12-18 (rest of S&P 500, more large caps, growth names, ETFs; exchange as IB reports it)
                 ALGN, APA, ACGL, CINF, CME, COIN, ECHO, EQIX, ERIE, GM, HAS, HSIC, HLT, HONA, HST, HBAN,
                 IBKR, JKHY, MRNA, NDAQ, NTRS, PFG, REG, HOOD, SBAC, SWKS, TROW, VTRS, WTW, SOFI, UPST, TLT,
-                IEF, SMH, SOXX]
+                IEF, SMH, SOXX,
+                # S&P MidCap 400, added 2026-12-18 (exchange as IB reports it)
+                AAL, AAON, AEIS, AGNC, ALGM, AMKR, APPF, ARWR, AVT, BHF, BMRN, BRKR, BSY, BTSG, CAR, CART,
+                CBSH, CELH, CG, CGNX, CHDN, CHRD, CHYM, COKE, COLB, COLM, CORT, CROX, CRUS, CVLT, CYTK, DBX,
+                DUOL, EEFT, ENSG, ENTG, EWBC, EXEL, EXLS, EXPO, FCFS, FFIN, FIVE, FORM, GLPI, GNTX, HALO, HLNE,
+                HQY, HWC, IDCC, IESC, IPGP, JAZZ, KRYS, LAMR, LFUS, LIVN, LNTH, LOPE, LSCC, LSTR, MANH, MAT,
+                MIDD, MKSI, MORN, MZTI, NOVT, NXST, OLED, OLLI, ONB, OPCH, OZK, PCTY, PEGA, PPC, QLYS, RGEN,
+                RMBS, SAIA, SAIC, SANM, SBRA, SEIC, SFM, SHC, SIGI, SIRI, SITM, SLAB, SLM, SMTC, SOLS, STRL,
+                SYNA, TTEK, TTMI, TXRH, UBSI, UFPI, UMBF, VC, VIAV, VICR, VLY, VNOM, WFRD, WING, WMG, WTFC,
+                XRAY, ZION,
+                # S&P SmallCap 600, added 2026-12-19 (exchange as IB reports it)
+                ACAD, ACHC, ACIW, ACLS, ACMR, ACT, ADAM, ADEA, ADMA, ADUS, AGNT, AGYS, AHCO, ALGT, ALHC, ALKS,
+                ALRM, AMPH, AMRX, AMSF, ANDE, ANIP, AOSL, APOG, ARCB, ASO, ASTE, ASTH, AZTA, BANF, BANR, BCPC,
+                BGC, BJRI, BL, BLKB, CACC, CAKE, CALM, CARG, CASH, CATY, CBRL, CCOI, CENT, CENTA, CENX, CERT,
+                CFFN, CHCO, CHEF, CLSK, CNXC, CNXN, COCO, COHU, COLL, CPB, CRSR, CRVL, CVBF, CVCO, CWST, CZR,
+                DAVE, DGII, DIOD, DORM, DRH, DXPE, EBC, ECPG, EGBN, ENPH, EXTR, EYE, EZPW, FA, FBNC, FELE,
+                FFBC, FHB, FIBK, FIVN, FIZZ, FOXF, FRSH, FRPT, FTDR, FTRE, FULT, GIII, GO, GSHD, GT, GTM,
+                HAFC, HCSG, HFWA, HLIT, HOPE, HRMY, HSTM, HTLD, HTO, HUBG, HWKN, IART, ICHR, ICUI, INDB, INVA,
+                IOSP, IPAR, ITRI, JBLU, JBSS, JJSF, KALU, KLIC, LAUR, LFST, LGIH, LIF, LGND, LKFN, LKQ, LMAT,
+                LQDA, LQDT, LUMN, LYFT, LZ, MARA, MATW, MBIN, MCRI, MFP, MGEE, MKTX, MLKN, MMSI, MRCY, MRTN,
+                MSEX, MTCH, MXL, MYRG, NAVI, NBTB, NEO, NEOG, NMIH, NSIT, NSSC, NTCT, NWBI, NWL, OMCL, OSIS,
+                OSW, OTTR, PAHC, PAYO, PATK, PDFS, PECO, PENG, PENN, PFBC, PGNY, PI, PLAB, PLMR, PLUS, PLXS,
+                POOL, POWI, POWL, PPLI, PRDO, PRGS, PRVA, PSMT, PTCT, PTEN, PTGX, PTON, PZZA, QDEL, QNST, RDNT,
+                RELY, REYN, ROAD, ROCK, RRR, RUN, RUSHA, RUSHB, SABR, SAFT, SBCF, SCHL, SCSC, SDGR, SEDG, SEZL,
+                SFNC, SHEN, SHOO, SKYW, SMPL, SNEX, SONO, SPSC, SRPT, STAA, STBA, STEP, STRA, SUPN, TBBK, TENB,
+                TGTX, THRM, TILE, TMDX, TNDM, TRIP, TRMK, TRST, TRUP, UCTT, UFCS, UFPT, UNIT, UPBD, UPWK, URBN,
+                USLM, VCEL, VCTR, VCYT, VECO, VIR, VRRM, VSAT, VSEC, VSNT, WABC, WAFD, WAY, WDFC, WEN, WERN,
+                WINA, WRLD, WSBC, WSC, WSFS, XNCR, XPEL, ZD]
     NYSE:
       priority_symbols: [BRK.B, JPM, KHC, AZN]   # KHC moved from NASDAQ (IB lists it on NYSE); AZN from the work-machine list, NYSE at IB
       symbols: [V, KO,
@@ -149,7 +176,47 @@ universe:
                 TGT, TEL, TDY, TPL, TXT, TKO, TT, TDG, TRV, TFC, TWLO, TYL, TSN, USB, UDR, URI,
                 UHS, VLO, VEEV, VTR, VLTO, VRT, VICI, VST, VMRK, VMC, VYLR, WRB, GWW, WAB, WM, WAT,
                 WEC, WELL, WST, WY, WSM, WMB, XYL, YUM, ZBH, ZTS, SNOW, NET, RBLX, U, PINS, SNAP,
-                SPOT, ETSY]
+                SPOT, ETSY,
+                # S&P MidCap 400, added 2026-12-18 (exchange as IB reports it)
+                AA, ACI, ACM, ADC, AFG, AGCO, AHR, AIT, ALK, ALLY, ALSN, ALV, AM, AMG, AMH, AN,
+                ANF, APG, AR, ARMK, ARW, ASB, ASH, ATI, ATR, AVNT, AVTR, AXTA, AYI, BAH, BBWI, BC,
+                BCO, BDC, BILL, BIO, BJ, BROS, BRX, BURL, BWA, BWXT, BYD, CACI, CAVA, CBT, CCK, CDE,
+                CDP, CHE, CHH, CHWY, CLF, CLH, CMC, CNH, CNM, CNO, CNX, CR, CRBG, CRS, CSL, CTRE,
+                CTVA, CUBE, CUZ, CW, CXT, DAR, DCI, DINO, DKS, DLB, DOCN, DOCS, DT, DTM, DY, EAT,
+                EGP, EHC, ELAN, ELF, ELS, ENS, EPR, EQH, ESAB, ESNT, EVR, EXP, FAF, FBIN, FCN, FHI,
+                FHN, FLG, FLR, FLS, FN, FNB, FND, FNF, FOUR, FR, FTI, G, GAP, GATX, GBCI, GEF,
+                GGG, GHC, GKOS, GME, GMED, GPK, GWRE, GXO, H, HAE, HGV, HIMS, HL, HLI, HOG, HOMB,
+                HR, HRB, HUBS, HXL, HZN, IDA, INGR, IRT, ITT, JEF, JHX, JLL, KBH, KBR, KD, KEX,
+                KNF, KNSL, KNX, KRC, KRG, LAD, LEA, LPX, M, MLI, MMS, MOG.A, MOH, MP, MSA, MSM,
+                MTDR, MTG, MTN, MTZ, MUR, MUSA, NEU, NFG, NJR, NLY, NNN, NOV, NVST, NVT, NYT, OC,
+                OGE, OGS, OHI, ONTO, ORA, ORI, OSK, OVV, PAG, PATH, PAYC, PB, PBF, PEN, PFGC, PII,
+                PK, PLNT, PNFP, POR, POST, PR, PRI, PSN, PVH, R, RBA, RBC, REXR, RGA, RH, RIG,
+                RLI, RNR, RPM, RRC, RRX, RS, RYAN, RYN, SARO, SCI, SF, SGI, SLGN, SMG, SNX, SON,
+                SPXC, SR, SSB, SSD, ST, STAG, STWD, SUI, SWX, TEX, THC, THG, THO, TKR, TNL, TOL,
+                TOST, TREX, TRU, TTC, TXNM, UGI, ULS, UNM, USFD, VFC, VMI, VNO, VNT, VOYA, VVV, WAL,
+                WCC, WEX, WH, WHR, WLK, WMS, WPC, WSO, WTRG, WTS, XPO, YETI,
+                # S&P SmallCap 600, added 2026-12-19 (exchange as IB reports it)
+                AAMI, AAP, AAT, ABCB, ABG, ABM, ABR, ADIG, ADNT, ADT, AEO, AESI, AGO, AGX, AIN, AIR,
+                AKR, ALG, AMN, AMR, AMTM, AORT, APAM, APLE, ARLO, AROC, ARR, ATEN, ATMU, AUB, AVA, AWI,
+                AWR, AX, AZZ, BANC, BBT, BCC, BFAM, BFH, BFS, BHE, BKE, BKU, BMI, BNL, BOH, BOOT,
+                BOX, BRC, BTU, BXMT, CAG, CALX, CALY, CBU, CC, CCS, CE, CNK, CNMD, CNR, CNS,
+                COTY, CPF, CPK, CRC, CRGY, CRI, CRK, CSR, CSW, CTS, CUBI, CURB, CVI, CVSA, CWEN, CWK,
+                CWT, CXM, CXW, DAN, DBD, DCH, DCOM, DEA, DEI, DFH, DFIN, DLX, DMC, DNOW, DXC, ECG,
+                EFC, EFOR, EIG, EMN, ENOV, ENR, ENVA, EPAC, EPAM, EPC, EPRT, ESE, ESI, EVTC, FBK, FBP,
+                FBRT, FCF, FCPT, FG, FLO, FMC, FSS, FUL, FUN, GBX, GEO, GFF, GNL, GNW, GOLF, GPI,
+                GPOR, GRBK, GTES, GTY, GVA, HASI, HAYW, HCC, HCI, HE, HHH, HIW, HMN, HNI, HP, HTH,
+                IBP, IIPR, INSP, INSW, INVX, IVT, JBGS, JBTM, JOE, JXN, KAI, KFY, KGS, KMPR, KMT, KMX,
+                KN, KNTK, KOP, KRMN, KSS, KTB, KWR, LAZ, LBRT, LCII, LEU, LNC, LNN, LPG, LRN, LTC,
+                LTH, LW, LZB, MAC, MAN, MATX, MBC, MBGL, MC, MCY, MD, MDU, MGY, MHK, MHO, MIR,
+                MMI, MPT, MRP, MSGK, MTH, MTRN, MTUS, MTX, MWA, NABL, NATL, NBHC, NE, NGVT, NHI, NIC,
+                NOG, NPK, NPO, NSP, NTST, NWN, NX, NXRT, OFG, OI, OII, OLN, OPLN, OUT, PARR, PBH,
+                PBI, PEB, PFS, PHIN, PIPR, PJT, PMT, PRG, PRGO, PRIM, PRKS, PRLB, PRSU, QTWO, RAL, RCUS,
+                RDN, RES, REX, REZI, RHI, RHP, RITM, RNG, RNST, ROG, RSI, RXO, SAFE, SAH, SBH, SBSI,
+                SCL, SEI, SFBS, SHAK, SHO, SIG, SKT, SKY, SLG, SLVM, SM, SMP, SNDR, SPHR, SPNT, STC,
+                SXI, SXT, TALO, TDC, TDS, TDW, TFIN, TFX, TNC, TPC, TR, TRN, TRNO, UA, UAA, UCB,
+                UE, UNF, UNFI, USPH, UTI, UTL, UVV, VAC, VGNT, VIRT, VRTS, VSH, VSTS, VSXY, VTOL, VVX,
+                VYX, WD, WGO, WHD, WK, WKC, WLY, WOR, WRBY, WS, WT, WU, WWW, XHR, YELP, YOU,
+                ZWS]
     ARCA:
       # Main US ETF (S&P 500). QQQ (Nasdaq-100) is in the NASDAQ group because Nasdaq lists it.
       priority_symbols: [SPY]
@@ -160,6 +227,14 @@ universe:
     BATS:
       # Cboe BZX-listed: Cboe Global Markets itself and ARK Innovation ETF, added 2026-12-18.
       symbols: [CBOE, ARKK]
+    TXSE:
+      # Texas Stock Exchange listings in the S&P MidCap 400 (IB's primary exchange), added 2026-12-18.
+      symbols: [CFR, IBOC, TXCP]
+    # Left out: CON (Concentra Group, NYSE). Windows reserves the name CON, so the catalog
+    # cannot create its folder (data/equity/CON.NYSE). Same for PRN, AUX, NUL, COM1-9, LPT1-9.
+    AMEX:
+      # NYSE American listings in the S&P SmallCap 600 (IB's primary exchange), added 2026-12-19.
+      symbols: [NHC, PRK, TMP]
   # Daily bars only. Adding a symbol here: the next sync run downloads its full history.
   # Not available at IB (delisted): EA (Aug 2026), WBD (Oct 2026); PSKY not found (company renamed Skydance?);
   # AGPXX is a money market fund. They stay listed and are reported as unresolved.
@@ -220,6 +295,10 @@ markets:
     ib_client_id: 1104
     history_start_year: 1990
     backup_url: https://api.gold-api.com/price/XAU   # free spot price when IBKR does not answer
+    # Before IBKR's first day: Stooq daily XAUUSD from 1970 (ADR-024). Downloaded by hand in a browser
+    # (https://stooq.com/q/d/?s=xauusd), then: python -m data_sync.markets import-stooq
+    stooq_file: data/manual/stooq_xauusd_d.csv
+    stooq_start: 1970-01-01
   usdinr:
     enabled: true
     fred_series: DEXINUS           # US Federal Reserve daily rate, from 1973

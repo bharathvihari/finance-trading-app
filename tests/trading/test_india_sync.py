@@ -272,3 +272,35 @@ def test_nightly_step_only_when_india_is_on() -> None:
     assert "india_daily" not in [n for n, _ in after_sync_commands(SyncConfig())]
     steps = dict(after_sync_commands(SyncConfig(india=india_config())))
     assert steps["india_daily"][-4:] == ["-m", "data_sync.india", "--quiet", "daily"]
+
+
+def test_one_file_that_never_arrives_is_skipped_not_fatal(tmp_path) -> None:
+    """2026-12-18: NSE never served ind_close_all_24022017.csv and the whole history run stopped."""
+    good, stuck, after = date(2017, 2, 23), date(2017, 2, 24), date(2017, 2, 27)
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        if url == na.index_url(stuck):
+            raise na.NseTimeout(f"NSE did not answer for {url} after 3 tries: timed out")
+        return b"Index Name,Index Date\n"
+
+    archive = na.Archive(tmp_path, "test-agent", fetch=fetch, today=date(2026, 12, 18))
+    assert archive.day_text("indices", good) is not None
+    assert archive.day_text("indices", stuck) is None          # skipped, run goes on
+    assert archive.day_text("indices", after) is not None
+    assert archive.skipped["indices"] == ["2017-02-24"]
+    archive.save_missing()
+    assert "2017-02-24" not in json.loads((tmp_path / "missing.json").read_text())["indices"]  # asked again next run
+
+
+def test_many_timeouts_in_a_row_still_stop_the_run(tmp_path) -> None:
+    def down(url):
+        raise na.NseTimeout(f"NSE did not answer for {url} after 3 tries: timed out")
+
+    archive = na.Archive(tmp_path, "test-agent", fetch=down, today=date(2026, 12, 18))
+    days = [date(2017, 3, d) for d in range(1, 10)]
+    with pytest.raises(na.NseRefused, match="in a row"):
+        for d in days:
+            archive.day_text("indices", d)
+    assert len(archive.skipped["indices"]) == na.MAX_TIMEOUTS_IN_A_ROW - 1

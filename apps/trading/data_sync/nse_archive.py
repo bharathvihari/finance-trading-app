@@ -43,8 +43,20 @@ SERIES_PREFERENCE = ("EQ", "BE", "BZ")
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 
+# A file that times out is skipped (and asked again next run); this many in a row means NSE
+# itself is down or blocking, and the run stops as before.
+MAX_TIMEOUTS_IN_A_ROW = 5
+
+
 class NseRefused(RuntimeError):
     """NSE answered with a refusal (403/429) or kept failing: stop, don't push on."""
+
+
+class NseTimeout(NseRefused):
+    """One NSE file did not arrive after 3 tries (time-outs or connection errors, not a refusal).
+
+    A subclass of NseRefused, so callers that stop on any NSE trouble still do; the history
+    walk catches it first and skips just that day."""
 
 
 @dataclass(frozen=True)
@@ -220,6 +232,8 @@ class Archive:
         self.today = today or date.today()
         self.log = log or (lambda *a, **k: None)
         self.downloads = 0
+        self.timeouts_in_a_row = 0
+        self.skipped: dict[str, list[str]] = {"equities": [], "indices": []}
         self._missing_path = self.root / "missing.json"
         self.missing: dict[str, set[str]] = {"equities": set(), "indices": set()}
         if self._missing_path.exists():
@@ -251,7 +265,7 @@ class Archive:
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 last_error = exc
             time.sleep(10 * (attempt + 1))
-        raise NseRefused(f"NSE did not answer for {url} after 3 tries: {last_error}")
+        raise NseTimeout(f"NSE did not answer for {url} after 3 tries: {last_error}")
 
 
     # ---- files kept on disk
@@ -273,11 +287,23 @@ class Archive:
             if not download or self.is_missing(kind, day):
                 return None
             content = None
-            for url in (equity_urls(day) if kind == "equities" else [index_url(day)]):
-                content = self._fetch(url)
-                self.downloads += 1
-                if content is not None:
-                    break
+            try:
+                for url in (equity_urls(day) if kind == "equities" else [index_url(day)]):
+                    content = self._fetch(url)
+                    self.downloads += 1
+                    if content is not None:
+                        break
+            except NseTimeout as exc:
+                # One file NSE never serves must not stop a run of thousands: skip the day
+                # (not remembered as missing, so the next run asks again) unless NSE keeps
+                # timing out, which means NSE itself is down.
+                self.timeouts_in_a_row += 1
+                if self.timeouts_in_a_row >= MAX_TIMEOUTS_IN_A_ROW:
+                    raise NseRefused(f"{exc} ({self.timeouts_in_a_row} files in a row): stopping") from exc
+                self.skipped[kind].append(day.isoformat())
+                self.log("nse_file_skipped", kind=kind, day=day.isoformat(), error=str(exc))
+                return None
+            self.timeouts_in_a_row = 0
             if content is None:
                 if (self.today - day).days > RECENT_DAYS_NOT_REMEMBERED:
                     self.missing[kind].add(day.isoformat())

@@ -59,6 +59,29 @@ RECONNECT_POLL_SECONDS = 15
 RECONNECTS_PER_INSTRUMENT = 2
 
 
+# Nautilus' logging can be set up only once per process: a second
+# HistoricInteractiveBrokersClient (as a reconnect makes) calls init_logging again and the
+# Rust core aborts the whole process ("attempted to set a logger after the logging system
+# was already initialized"). Keep the first guard and hand it back to later clients.
+_NAUTILUS_LOG_GUARD = None
+
+
+def _new_historic_client(client_cls, **kwargs):
+    global _NAUTILUS_LOG_GUARD
+    import nautilus_trader.adapters.interactive_brokers.historical.client as hc
+
+    if _NAUTILUS_LOG_GUARD is None:
+        client = client_cls(**kwargs)
+        _NAUTILUS_LOG_GUARD = getattr(client, "_log_guard", None)
+        return client
+    original = hc.init_logging
+    hc.init_logging = lambda *args, **kw: _NAUTILUS_LOG_GUARD
+    try:
+        return client_cls(**kwargs)
+    finally:
+        hc.init_logging = original
+
+
 def _is_connection_loss(exc: Exception) -> bool:
     text = str(exc)
     return "Connection" in text or "connect" in text.lower()
@@ -188,7 +211,8 @@ class NautilusIbSync:
 
         tws = self.cfg.tws
         self.log.log("connecting", host=tws.host, port=tws.port, client_id=tws.client_id)
-        self._client = HistoricInteractiveBrokersClient(
+        self._client = _new_historic_client(
+            HistoricInteractiveBrokersClient,
             host=tws.host,
             port=tws.port,
             client_id=tws.client_id,

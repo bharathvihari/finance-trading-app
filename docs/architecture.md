@@ -13,7 +13,7 @@
 | App database | PostgreSQL 18 (users, portfolios, trade history from IBKR/eToro imports: ADR-018) |
 | Market data sync | NautilusTrader 1.220 IB adapter → IB Gateway (socket API); also reads IBKR live positions (ADR-018) |
 | Indian stocks (NSE) | History and the nightly update from NSE's public archive of daily files (Yahoo only as a stand-in for a day NSE has not published, and for SENSEX); same catalog, with NautilusTrader instrument definitions (ADR-020) |
-| Gold and dollar-rupee | Spot gold from IBKR (backup gold-api.com), USD/INR from the Fed (stand-ins from Yahoo, then ECB); daily, same catalog (ADR-022) |
+| Gold and dollar-rupee | Spot gold: Stooq daily 1970 to 2010-06-08, IBKR from 2010-06-09 (backup gold-api.com); USD/INR from the Fed (stand-ins from Yahoo, then ECB); daily, same catalog (ADR-022, ADR-024) |
 | Broker trade history | IBKR Flex Web Service (XML) and eToro account statements (.xlsx), imported to Postgres (ADR-018) |
 | Money ledger and real return | Double-entry ledger in Postgres following Beancount's rules (people kept apart; banks, broker cash, holdings, transfers with their real cost, dividends, tax, fees); XIRR with pyxirr (ADR-023) |
 | Time-series / analytics | NautilusTrader ParquetDataCatalog (daily bars) |
@@ -51,6 +51,9 @@ Physical components:
   `daily` as an after-sync step, `status`); config section `markets:`; bars `XAUUSD.SPOT` (USD per ounce) and
   `USDINR.FX` (rupees per dollar); stand-in days from backup sources replaced by the main source; progress in
   `data/nautilus_catalog/markets_state.json`
+- Gold before IBKR (ADR-024): Stooq daily XAUUSD for 1970 to 2010-06-08 (`python -m data_sync.markets
+  import-stooq`), from a file downloaded by hand into `data/manual/stooq_xauusd_d.csv` (git-ignored); IBKR from
+  2010-06-09. Usable in NautilusTrader backtests like any other bars
 - `scripts/register-nautilus-sync-task.ps1` (Windows logon task for the nightly scheduler)
 - `data/postgres/init/` (app tables; `market_data` schema holds corporate events and rolling metrics, not bars)
 - `infra/docker-compose.yml` (`postgres`, `redis`, `minio`; the catalog is mounted read-only into `api` and `workers`)

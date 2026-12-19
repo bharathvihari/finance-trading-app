@@ -47,7 +47,7 @@ from .catalog_store import CatalogStore
 from .config import IndiaConfig, SyncConfig, default_config_path, load_sync_config, repo_root, resolve_path
 from .jsonl_logger import JsonlLogger
 from .nse_archive import Archive, DayBar, NseRefused, candidate_days, parse_equity_file, parse_index_file, symbol_on
-from .state import utc_now_iso
+from .state import _replace_with_retry, utc_now_iso
 
 DAY_NS = 86_400_000_000_000
 PRICE_PRECISION = 2
@@ -196,7 +196,7 @@ class IndiaState:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1, default=str), encoding="utf-8")
-        tmp.replace(self.path)
+        _replace_with_retry(str(tmp), self.path)  # Windows: the data health widget may be reading it
 
 
 # --------------------------------------------------------------------------- history (NSE files)

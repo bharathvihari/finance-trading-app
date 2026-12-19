@@ -144,3 +144,29 @@ Entry format: see section 7 of `CLAUDE.md`.
 - **Challenge:** The trade history knows shares, not money: no deposits, no bank side of a transfer, no broker cash, dividends, tax or fees. A transfer's true cost (bank charges and rate) is only visible as AED out against USD in. Several currencies, several people.
 - **Critical Analysis:** Looked at ready-made trackers (none keeps several people apart with our own prices) and Python accounting libraries (python-accounting is for business books; finac is small; Beancount has the right rules but lives in text files). Chose our own tables following Beancount's rules. The owner first suggested opening balances for every account; the standard money-weighted return gives the same: an account's value on the start date counts as put in on that date, so an opening balance (0 when the history starts there) is exactly that. Trades are booked as entries when read, so they are never stored twice.
 - **Resolution/Evolution:** `008_ledger.sql`, `ledger.py`, `fx.py`, `returns.py` (pyxirr), `ledger_store.py`, the `jobs.ledger` command line, and three "Money" widgets; the database part is left for the home laptop (no Postgres on the work laptop).
+
+
+### [2026-12-18] Keeping a 17-hour IB backfill alive on a Windows laptop
+- **Context:** the first full US backfill grew from 216 to 1,007 instruments and runs for most of a day through IB Gateway on the home laptop, alongside the NSE history download and the dashboard backend.
+- **Challenge:** runs kept ending for reasons unrelated to the data:
+  - IB Gateway briefly losing IBKR (error 1100);
+  - IB Gateway's daily 23:45 auto-logoff;
+  - Windows refusing to replace `sync_state.json` while the data health widget read it;
+  - a single NSE file that never arrived (on a holiday);
+  - one IB history window that never answered (ORLY 2012).
+  - Each one stopped hours of work.
+- **Critical Analysis:** retrying everything blindly wastes hours, because invalid requests and missing subscriptions fail the same way every time; stopping on everything loses progress. The useful line is between "this will never work" (IB 321, "not subscribed", a refusal from NSE: stop or skip at once) and "this is passing" (timeouts, a dropped link, a locked file: wait, retry a bounded number of times, or skip just that piece). The reconnect also showed that fakes in unit tests can hide library constraints: Nautilus allows its logging to be set up only once per process.
+- **Resolution/Evolution:**
+  - unanswered IB years are asked again in 3-month pieces;
+  - gap repair is capped at 365 days;
+  - errors that will never succeed are not retried;
+  - the sync waits up to 5 minutes for IB Gateway and proves the link before carrying on, reusing Nautilus' logging guard;
+  - state files are replaced with a short retry;
+  - NSE files that time out are skipped, unless 5 time out in a row.
+  - Remaining operational step: switch IB Gateway from auto-logoff to auto-restart.
+
+### [2026-12-19] Choosing a source for gold before 2010
+- **Context:** IBKR's spot gold starts in June 2010; the user needs daily gold from at least 1980.
+- **Challenge:** The official daily London gold price is licensed and was removed from free sites (FRED, World Gold Council). Free sources were monthly, futures, or of unknown origin.
+- **Critical Analysis:** Stooq's daily spot series was checked against IBKR (0.04% apart since 2010), Yahoo futures (0.24%, 2000-2010) and the World Bank's monthly London fix (0.06% from 1992). Before 1992 Stooq runs about 1% higher, up to 12.87% in Dec 1980, and the World Bank, IMF and World Gold Council all derive from the same London fix, so no independent check of the 1970s-80s exists for free. An early claim that the World Bank copy was wrong in Dec 1980 rested on memory, not data, and was withdrawn after checking the official file.
+- **Resolution/Evolution:** The user chose Stooq daily for 1970 to 2010-06-07 and IBKR from 2010-06-08 (ADR-024), with the pre-1992 gap documented.

@@ -4,6 +4,7 @@
     python -m data_sync.markets history [--only gold|usdinr]
     python -m data_sync.markets daily   [--only gold|usdinr]
     python -m data_sync.markets status
+    python -m data_sync.markets import-stooq [--file PATH]
 
 Two daily series, stored like the stock bars so every widget can read them:
 
@@ -19,6 +20,10 @@ Gold, spot only (never futures or gold funds):
   daily    The newest days from IBKR. If IBKR does not answer, the free spot price from gold-api.com is
            stored as a close-only stand-in for the gold day that just ended (17:00 New York time);
            the next night IBKR's real bar replaces it, and any difference is logged.
+
+  import-stooq  Gold before IBKR's first stored day, from Stooq's daily XAUUSD file (ADR-024). The file
+           is downloaded by hand in a browser (Stooq blocks scripts); days from 1970 up to the day before
+           IBKR's first bar are added, IBKR days are never touched. Re-running adds nothing new.
 
 Dollar-rupee:
   history  The US Federal Reserve's daily rate (FRED series DEXINUS, from 1973).
@@ -53,7 +58,7 @@ from nautilus_trader.model.objects import Price, Quantity
 from .catalog_store import CatalogStore
 from .config import MarketsConfig, SyncConfig, default_config_path, load_sync_config, repo_root, resolve_path
 from .jsonl_logger import JsonlLogger
-from .state import utc_now_iso
+from .state import _replace_with_retry, utc_now_iso
 
 DAY_NS = 86_400_000_000_000
 NEW_YORK = ZoneInfo("America/New_York")
@@ -66,13 +71,16 @@ class Series:
     key: str              # "gold" | "usdinr"
     instrument_id: str    # catalog id
     precision: int
+    # Must equal the instrument definition's size precision (instrument_defs), or a NautilusTrader
+    # backtest refuses the bars ("bar.volume.precision did not match instrument.size_precision").
+    size_precision: int = 0
 
     @property
     def bar_type(self) -> BarType:
         return BarType.from_str(f"{self.instrument_id}-{BAR_SPEC}-EXTERNAL")
 
 
-GOLD = Series("gold", "XAUUSD.SPOT", 2)
+GOLD = Series("gold", "XAUUSD.SPOT", 2, size_precision=2)
 USDINR = Series("usdinr", "USDINR.FX", 4)
 SERIES = {"gold": GOLD, "usdinr": USDINR}
 
@@ -85,7 +93,7 @@ def make_bar(series: Series, day: date, o: float, h: float, l: float, c: float) 
     o, h, l, c = (round(float(x), p) for x in (o, h, l, c))
     ts_event = pd.Timestamp(day, tz="UTC").value
     return Bar(series.bar_type, Price(o, p), Price(max(o, h, l, c), p), Price(min(o, h, l, c), p), Price(c, p),
-               Quantity(0, 0), ts_event, ts_event + DAY_NS - 1)
+               Quantity(0, series.size_precision), ts_event, ts_event + DAY_NS - 1)
 
 
 def close_only(prices: dict[date, float]) -> DayPrices:
@@ -152,7 +160,7 @@ class MarketsState:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1, default=str), encoding="utf-8")
-        tmp.replace(self.path)
+        _replace_with_retry(str(tmp), self.path)  # Windows: the data health widget may be reading it
 
 
 # --------------------------------------------------------------------------- storing with stand-ins
@@ -570,6 +578,93 @@ def run_gold_daily(cfg: MarketsConfig, store: CatalogStore, state: MarketsState,
     return summary
 
 
+# --------------------------------------------------------------------------- backtest fit
+
+def fix_volume_precision(store: CatalogStore, series: Series) -> int:
+    """Rewrite stored bars whose volume precision differs from the series (bars made before the fix)."""
+    bad = [b for b in store.read_bars(series.bar_type) if b.volume.precision != series.size_precision]
+    if not bad:
+        return 0
+    fixed = [make_bar(series, pd.Timestamp(b.ts_event, tz="UTC").date(), b.open.as_double(), b.high.as_double(),
+                      b.low.as_double(), b.close.as_double()) for b in bad]
+    written = store.replace_bars(fixed)
+    store.consolidate_bars(series.bar_type)
+    return written
+
+
+# --------------------------------------------------------------------------- gold before IBKR (Stooq)
+
+STOOQ_SOURCE = "Stooq"
+
+
+def parse_stooq_csv(text: str) -> DayPrices:
+    """Stooq's daily file: Date,Open,High,Low,Close[,Volume]. Rows without positive prices are dropped."""
+    frame = pd.read_csv(io.StringIO(text))
+    cols = {c.strip().lower(): c for c in frame.columns}
+    missing = [c for c in ("date", "open", "high", "low", "close") if c not in cols]
+    if missing:
+        raise ValueError(f"not a Stooq price file: missing column(s) {', '.join(missing)}"
+                         f" (first line: {text.splitlines()[0][:80] if text else 'empty'!r})")
+    out: DayPrices = {}
+    for row in frame.itertuples(index=False):
+        rec = row._asdict()
+        try:
+            day = pd.Timestamp(rec[cols["date"]]).date()
+            o, h, l, c = (float(rec[cols[k]]) for k in ("open", "high", "low", "close"))
+        except (TypeError, ValueError):
+            continue
+        if min(o, h, l, c) > 0:
+            out[day] = (o, h, l, c)
+    return out
+
+
+def ibkr_first_day(store: CatalogStore, state: MarketsState) -> date | None:
+    """The first gold day that came from IBKR: the oldest stored day after any Stooq days."""
+    st = state.instrument(GOLD.instrument_id)
+    stooq = st.get("stooq") or {}
+    since = date.fromisoformat(stooq["last_day"]) + timedelta(days=1) if stooq.get("last_day") else None
+    days = sorted(stored_closes(store, GOLD, since))
+    return days[0] if days else None
+
+
+def import_gold_stooq(cfg: MarketsConfig, store: CatalogStore, state: MarketsState, text: str,
+                      log: Callable, file_label: str = "") -> dict:
+    """Add Stooq's days from cfg.gold.stooq_start up to the day before IBKR's first stored day."""
+    series = GOLD
+    st = state.instrument(series.instrument_id)
+    ib_first = ibkr_first_day(store, state)
+    if ib_first is None:
+        raise ValueError("no IBKR gold stored yet: run `markets history --only gold` first, so the switch-over "
+                         "day is known")
+    prices = parse_stooq_csv(text)
+    start = cfg.gold.stooq_start
+    wanted = {d: p for d, p in prices.items() if start <= d < ib_first}
+    if not wanted:
+        raise ValueError(f"the Stooq file has no days between {start} and {ib_first}")
+    # How well Stooq matches IBKR where both have the day (reported, not stored).
+    ib = stored_closes(store, series, ib_first)
+    diffs = sorted(abs(prices[d][3] / c - 1) * 100 for d, c in ib.items() if d in prices and c)
+    overlap = {"days": len(diffs),
+               "median_abs_diff_pct": round(diffs[len(diffs) // 2], 3) if diffs else None,
+               "max_abs_diff_pct": round(diffs[-1], 3) if diffs else None}
+    stored = stored_closes(store, series)
+    bars = [make_bar(series, d, *p) for d, p in sorted(wanted.items()) if d not in stored]
+    written = store.write_bars(bars) if bars else 0
+    if written:
+        store.consolidate_bars(series.bar_type)
+    first, last = min(wanted), max(wanted)
+    st["stooq"] = {"source": STOOQ_SOURCE, "first_day": first.isoformat(), "last_day": last.isoformat(),
+                   "days": len(wanted), "file": file_label, "imported_utc": utc_now_iso(),
+                   "ibkr_from": ib_first.isoformat(), "overlap_with_ibkr": overlap}
+    newest_first = first_stored_day(store, series)
+    st["history_first_day"] = newest_first.isoformat() if newest_first else None
+    log("markets_stooq_imported", instrument=series.instrument_id, first_day=first.isoformat(),
+        last_day=last.isoformat(), days=len(wanted), written=written, ibkr_from=ib_first.isoformat(),
+        overlap=overlap)
+    return {"errors": [], "written": written, "days": len(wanted), "first_day": first.isoformat(),
+            "last_day": last.isoformat(), "ibkr_from": ib_first.isoformat(), "overlap": overlap}
+
+
 # --------------------------------------------------------------------------- command line
 
 def build_parser() -> argparse.ArgumentParser:
@@ -582,6 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=text)
         p.add_argument("--only", choices=sorted(SERIES), help="Just one of the two series")
     sub.add_parser("status", help="What is stored")
+    p = sub.add_parser("import-stooq", help="Gold before IBKR's first day, from Stooq's daily file (ADR-024)")
+    p.add_argument("--file", help="Stooq CSV (default: markets.gold.stooq_file from the config)")
     return parser
 
 
@@ -601,27 +698,44 @@ def main(argv: list[str] | None = None) -> int:
         for series in SERIES.values():
             st = state.instrument(series.instrument_id)
             first, last = first_stored_day(store, series), last_stored_day(store, series)
+            stooq = st.get("stooq") or {}
             print(f"{series.instrument_id:14} {first or '-'} .. {last or '-'}"
+                  + (f"  (Stooq {stooq['first_day']}..{stooq['last_day']}, IBKR from {stooq['ibkr_from']})"
+                     if stooq else "")
                   + (f"  stand-ins: {len(st.get('provisional') or {})}" if st.get("provisional") else "")
                   + (f"  ERROR: {st['last_error']}" if st.get("last_error") else ""))
         return 0
 
-    wanted = [args.only] if args.only else [k for k in SERIES if getattr(markets, k).enabled]
+    wanted = ["gold"] if args.command == "import-stooq" else (
+        [args.only] if args.only else [k for k in SERIES if getattr(markets, k).enabled])
     # Instrument definitions next to the bars, so NautilusTrader backtests can load them (instrument_defs).
     from .instrument_defs import ensure_definitions, gold_definition, usdinr_definition
     builders = {"gold": gold_definition, "usdinr": usdinr_definition}
     ensure_definitions(store, [builders[k](SERIES[k].instrument_id) for k in wanted])
+    for k in wanted:   # bars written before the volume-precision fix
+        fix_volume_precision(store, SERIES[k])
     logger = JsonlLogger("markets_sync", resolve_path(root, cfg.logging.log_dir), echo=not args.quiet)
     logger.run_id = uuid.uuid4().hex[:12]
     mode = f"markets_{args.command}"
     state.run_start(mode)
     errors: list[str] = []
     try:
-        if "usdinr" in wanted:
+        if args.command == "import-stooq":
+            path = Path(args.file) if args.file else resolve_path(root, markets.gold.stooq_file)
+            try:
+                summary = import_gold_stooq(markets, store, state, path.read_text(encoding="utf-8-sig"),
+                                            logger.log, file_label=path.name)
+                print(f"Stooq gold {summary['first_day']}..{summary['last_day']}: {summary['days']} days, "
+                      f"{summary['written']} newly written; IBKR from {summary['ibkr_from']}; "
+                      f"overlap with IBKR {summary['overlap']}")
+            except (OSError, ValueError) as exc:
+                summary = {"errors": [f"{GOLD.instrument_id}: Stooq import: {exc}"]}
+            errors += summary["errors"]
+        if "usdinr" in wanted and args.command != "import-stooq":
             summary = run_usdinr(markets, store, state, default_fx_sources(markets), logger.log, args.command)
             errors += summary["errors"]
             logger.log("markets_usdinr_done", **{k: v for k, v in summary.items() if k != "errors"})
-        if "gold" in wanted:
+        if "gold" in wanted and args.command != "import-stooq":
             tws = cfg.tws
 
             def feed() -> IbGold:
